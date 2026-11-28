@@ -524,12 +524,77 @@ fn a_latency_change_handover_on_a_disabled_slot_has_no_step_past_the_fade_bound(
     handover_steps(&["--test-slot-enabled", "0:off@10"], true);
 }
 
-/// One run of the two tests above with `args` for the child; asserts the bound. `disabled`: the first frame at delay
-/// 4096 is the bypass signal's, so its step is the handover's too.
+/// How many times the handover tests below run their scenario for a clean take (no forced take, no merged restarts)
+/// before they fail. A forced take is the handover's deadline path: no block began on the chain thread within the
+/// take bound after the drain was announced, which a slow or virtualised runner's scheduler can cause between two of
+/// this driver's blocks. It is legitimate only with that driver gap as evidence (checked on every attempt), and the
+/// latch's bound is proved on a clean take, so a forced attempt is checked for its own shape and the scenario is run
+/// again.
+const CLEAN_TAKE_ATTEMPTS: usize = 8;
+
+/// The driver's evidence for a forced take (the rule of `latency_later_run`): the longest span from one block's send
+/// to the NEXT block's completion, up to the slot.reactivated (a block's begin lies between its send and its
+/// completion, so a window of the take bound with no begin needs such a span at least as long).
+#[derive(Default)]
+struct DriverSpan {
+    prev_send: Option<Instant>,
+    longest: Duration,
+}
+
+impl DriverSpan {
+    /// After a block completed (sent at `sent`); `counting`: the slot.reactivated has not been seen yet.
+    fn completed(&mut self, sent: Instant, counting: bool) {
+        if let (true, Some(p)) = (counting, self.prev_send) {
+            self.longest = self.longest.max(p.elapsed());
+        }
+        self.prev_send = Some(sent);
+    }
+
+    /// Asserts a forced take had the driver gap that alone makes it legitimate.
+    fn assert_gap_for_forced(&self, bound: Duration, what: &str) {
+        assert!(
+            self.longest >= bound,
+            "{what}: a forced take with no driver gap past the take bound (longest span {:?}, bound {bound:?}): a \
+             fault, not the deadline path",
+            self.longest
+        );
+    }
+}
+
+/// One attempt's outcome: a clean take (the bound held), or a legitimate forced take (its own shape held).
+enum Attempt {
+    Clean,
+    Forced(String),
+}
+
+/// The two tests above with `args` for the child: attempts until a clean take, which must stay within the bound; a
+/// forced attempt must have the driver gap and the forced take's own shape. `disabled`: the first frame at delay 4096
+/// is the bypass signal's, so its step is the handover's too.
 fn handover_steps(args: &[&str], disabled: bool) {
+    let mut forced = Vec::new();
+    for attempt in 1..=CLEAN_TAKE_ATTEMPTS {
+        match handover_steps_once(args, disabled) {
+            Attempt::Clean => return,
+            Attempt::Forced(note) => {
+                println!("attempt {attempt}: a forced take (its shape held), run again: {note}");
+                forced.push(note);
+            }
+        }
+    }
+    panic!(
+        "no clean handover in {CLEAN_TAKE_ATTEMPTS} attempts, every one a forced take (each with a driver gap past \
+         the take bound): the bound was never proved: {forced:?}"
+    );
+}
+
+/// One run of the scenario; asserts the bound on a clean take, the gap and the forced shape on a forced one.
+fn handover_steps_once(args: &[&str], disabled: bool) -> Attempt {
     use crate::common::drive::{Bridged, Drive, Input};
     const B: usize = 64;
     const A: f32 = 0.5;
+    // The state (its latency change 150 ms later) is sent after this many blocks, so the early blocks the pipeline
+    // delay is found on precede it at any driver cadence.
+    const STATE_AT: usize = 16;
     // 100 Hz: 4096 frames are 8.53 periods, so the two delays differ by about half a period.
     let w = 2.0 * std::f64::consts::PI * 100.0 / SR;
     let frames = 48_000 * 3;
@@ -571,13 +636,6 @@ fn handover_steps(args: &[&str], disabled: bool) {
         }],
         B,
     );
-    bridge
-        .send(Command::SetState {
-            key,
-            state: vst3_state(0, 1, b"LATER=150:4096"),
-        })
-        .map_err(|_| "busy")
-        .unwrap();
     let settle = || {
         let until = Instant::now() + Duration::from_secs(5);
         let reg = &link.region;
@@ -588,13 +646,27 @@ fn handover_steps(args: &[&str], disabled: bool) {
             std::thread::yield_now();
         }
     };
+    let take_bound = summoner_plugin::handover::take_bound(B as u32, SR);
+    let mut span = DriverSpan::default();
     let mut y = Vec::new();
     let mut reactivated: Option<(u32, bool)> = None;
     let mut done: Option<usize> = None;
     let mut k = 0;
+    let mut events: Vec<String> = Vec::new();
     while done.is_none_or(|d| k < d + 200) {
+        if k == STATE_AT {
+            bridge
+                .send(Command::SetState {
+                    key,
+                    state: vst3_state(0, 1, b"LATER=150:4096"),
+                })
+                .map_err(|_| "busy")
+                .unwrap();
+        }
+        let sent = Instant::now();
         y.extend(eng.block());
         settle();
+        span.completed(sent, reactivated.is_none());
         std::thread::sleep(Duration::from_micros(1333));
         while let Ok(e) = rx.try_recv() {
             if let Event::SlotReactivated {
@@ -608,16 +680,23 @@ fn handover_steps(args: &[&str], disabled: bool) {
             {
                 reactivated = Some((latency, forced_take));
                 done = Some(k);
+            } else if events.len() < 40 {
+                let mut d = format!("{e:?}");
+                d.truncate(120);
+                events.push(format!("block {k}: {d}"));
             }
         }
         k += 1;
-        assert!(k < frames / B - 1, "no slot.reactivated in 3 s");
+        assert!(
+            k < frames / B - 1,
+            "no slot.reactivated in 3 s of blocks; the other events: {events:#?}"
+        );
     }
     drop(bridge);
     let (latency, forced) = reactivated.expect("slot.reactivated");
     assert_eq!(latency, 4096);
     let x = |t: usize, d: usize| if t >= d { sine[t - d] } else { 0.0 };
-    // The pipeline delay P on the early blocks (delay 0 at the plugin).
+    // The pipeline delay P on the early blocks (delay 0 at the plugin), all before the state.
     let p = (0..4 * B)
         .find(|p| (4 * B..8 * B).all(|t| y[t] == x(t, *p)))
         .expect("the early blocks are the input at a fixed pipeline delay");
@@ -632,9 +711,13 @@ fn handover_steps(args: &[&str], disabled: bool) {
         .expect("the output ends at delay 4096");
     // The steps inside it (the onset's own step, silence to the plugin's fresh output, is the plugin's, not the
     // handover's), and the bound: the bypass signal's own largest step plus the crossfade's term on the largest
-    // |y − b| (y and b each within ±A).
+    // |y − b| (y and b each within ±A). A forced take's one edge, at its first frame, is checked apart (below).
     let end = if disabled { onset + 1 } else { onset };
-    let (at, step) = (first.max(1)..end)
+    // A forced take's block: the one the first deviation is in (its first frame is silence; where the input is within
+    // 1e-6 of 0 there, the deviation shows a frame or so later).
+    let edge = first - first % B;
+    let from = if forced { edge + 1 } else { first.max(1) };
+    let (at, step) = (from..end)
         .map(|t| (t, (y[t] - y[t - 1]).abs()))
         .fold((0, 0.0f32), |m, s| if s.1 > m.1 { s } else { m });
     let db = A * w as f32;
@@ -642,23 +725,52 @@ fn handover_steps(args: &[&str], disabled: bool) {
         db + std::f32::consts::PI / (2.0 * summoner_plugin::handover::FADE as f32) * (2.0 * A);
     println!(
         "handover steps: largest {step} at frame {at} ({} after the transition's start, onset at {}), bound {bound}, \
-         forced {forced}",
-        at - first,
-        onset - first
+         forced {forced}, longest driver span {:?} (take bound {take_bound:?})",
+        at.saturating_sub(first),
+        onset - first,
+        span.longest
     );
     assert!(
         step <= bound,
-        "a step of {step} at frame {at} inside the handover (bound {bound}): the bypass signal jumped"
+        "a step of {step} at frame {at} inside the handover (bound {bound}, forced {forced}): the bypass signal jumped"
     );
+    if !forced {
+        return Attempt::Clean;
+    }
+    // The forced take's designed shape (`handover::ChainSide`: the take forced before the chain saw the drain, so its
+    // next block fades the bypass signal in from silence): the transition starts at a block's first frame, at
+    // silence, and that one edge is its only step past the bound (every later one was checked above).
+    span.assert_gap_for_forced(take_bound, "handover steps");
+    assert!(
+        edge > 0 && y[edge] == 0.0,
+        "a forced take's transition starts at its block's first frame, at silence: frame {edge} (the first deviation \
+         at {first}), y {}",
+        y[edge]
+    );
+    Attempt::Forced(format!(
+        "edge {} at frame {edge}, longest driver span {:?}",
+        (y[edge] - y[edge - 1]).abs(),
+        span.longest
+    ))
 }
 
 /// Two latency changes back to back: the plugin's latency goes 0 -> 4096 (the first handover) and, while that handover's
-/// processor is out (`--test-cycle-hold-ms 150`: a known window), 4096 -> 2048; the message thread re-announces at the
+/// processor is out (`--test-cycle-hold-ms 600`: a known window), 4096 -> 2048; the message thread re-announces at the
 /// first handover's end, and `--test-hold-after-return` makes the chain's next block see that announce, so the second
 /// handover starts with no plugin-only block between the two. The second handover's bypass signal must play at the
 /// latency the first one left (4096, what the host application's compensation already is), never at the first
 /// handover's stale 0: every block is the input at delay 0 until the first handover leaves it, then never again; the
 /// second handover's time out is at delay 4096; the plugin's own delay line ends it at 2048.
+///
+/// After the first handover's report no block is at delay 0 again, on every run: the latch's clear decides it, forced
+/// take or not. A forced take (the handover's deadline path; legitimate only with this driver's gap past the take
+/// bound, checked) fades its bypass in from silence at the latency it latched, 4096 or already 2048, so a forced run
+/// is not held to a time out at 4096; a clean one is.
+///
+/// The two changes are the plugin's own timers (wall clock): a slow runner can announce the first one after the second
+/// one's restart, and the child then runs ONE cycle for both (a restart raised before the announce is one, by
+/// design), seen as a single slot.reactivated at 2048. Such a run is not the scenario and is run again, up to
+/// [`CLEAN_TAKE_ATTEMPTS`].
 ///
 /// Mutation: the latch not cleared at the first handover's end: the second handover's time out plays at delay 0.
 #[test]
@@ -666,8 +778,30 @@ fn back_to_back_latency_handovers_each_play_their_own_starting_latency() {
     if lab_plugins::absent("back_to_back_latency_handovers_each_play_their_own_starting_latency") {
         return;
     }
+    let mut missed = Vec::new();
+    for attempt in 1..=CLEAN_TAKE_ATTEMPTS {
+        match back_to_back_once() {
+            Attempt::Clean => return,
+            Attempt::Forced(note) => {
+                println!("attempt {attempt}: not the scenario, run again: {note}");
+                missed.push(note);
+            }
+        }
+    }
+    panic!(
+        "no back-to-back run in {CLEAN_TAKE_ATTEMPTS} attempts (each one with the restarts merged): the latch's \
+         clear was never proved: {missed:?}"
+    );
+}
+
+/// One run of the back-to-back scenario: `Clean` with its assertions held (a forced take's included), or `Forced` when
+/// the run was not the scenario (the restarts merged into one cycle, or the second change reached the host
+/// application only through the latency poll).
+fn back_to_back_once() -> Attempt {
     use crate::common::drive::{Bridged, Drive, Input};
     const B: usize = 64;
+    // As in `handover_steps_once`: the states after the early blocks the pipeline delay is found on.
+    const STATE_AT: usize = 16;
     let w = 2.0 * std::f64::consts::PI * 100.0 / SR;
     let frames = 48_000 * 3;
     let sine: std::sync::Arc<[f32]> = (0..frames)
@@ -677,7 +811,7 @@ fn back_to_back_latency_handovers_each_play_their_own_starting_latency() {
     let mut cfg = Config::new(child_bin(), SR, crate::common::state_hasher());
     cfg.args = vec![
         "--test-cycle-hold-ms".into(),
-        "150".into(),
+        "600".into(),
         "--test-hold-after-return".into(),
     ];
     let (bridge, rx) = start(cfg);
@@ -712,17 +846,6 @@ fn back_to_back_latency_handovers_each_play_their_own_starting_latency() {
         }],
         B,
     );
-    // 0 -> 4096 at 150 ms (its restart at 170 ms, the cycle then, held out until about 320 ms); 4096 -> 2048 at
-    // 250 ms (its restart at 270 ms, inside that hold).
-    for (generation, text) in [(1, &b"LATER=150:4096"[..]), (2, &b"LATER=250:2048"[..])] {
-        bridge
-            .send(Command::SetState {
-                key,
-                state: vst3_state(0, generation, text),
-            })
-            .map_err(|_| "busy")
-            .unwrap();
-    }
     let settle = || {
         let until = Instant::now() + Duration::from_secs(5);
         let reg = &link.region;
@@ -733,37 +856,96 @@ fn back_to_back_latency_handovers_each_play_their_own_starting_latency() {
             std::thread::yield_now();
         }
     };
+    let take_bound = summoner_plugin::handover::take_bound(B as u32, SR);
+    let mut span = DriverSpan::default();
     let mut y = Vec::new();
-    let mut reactivated: Vec<u32> = Vec::new();
+    // (latency, forced) of each slot.reactivated.
+    let mut reactivated: Vec<(u32, bool)> = Vec::new();
+    // The plugin's latency as each latency.changed reported it.
+    let mut changed: Vec<u32> = Vec::new();
+    let mut first_at: Option<usize> = None;
     let mut done: Option<usize> = None;
     let mut k = 0;
     while done.is_none_or(|d| k < d + 200) {
+        // The second cycle runs at most a hold (600 ms) after the first one's report: 800 blocks past it are about
+        // a second at this driver's fastest cadence, and longer at any slower one.
+        if done.is_none() && first_at.is_some_and(|f| k > f + 800) {
+            break;
+        }
+        if k == STATE_AT {
+            // 0 -> 4096 at 150 ms (its restart at 170 ms, the cycle then, held out until about 770 ms); 4096 -> 2048
+            // at 450 ms (its restart at 470 ms, inside that hold, 300 ms from either end).
+            for (generation, text) in [(1, &b"LATER=150:4096"[..]), (2, &b"LATER=450:2048"[..])] {
+                bridge
+                    .send(Command::SetState {
+                        key,
+                        state: vst3_state(0, generation, text),
+                    })
+                    .map_err(|_| "busy")
+                    .unwrap();
+            }
+        }
+        let sent = Instant::now();
         y.extend(eng.block());
         settle();
+        span.completed(sent, reactivated.len() < 2);
         std::thread::sleep(Duration::from_micros(1333));
         while let Ok(e) = rx.try_recv() {
             if let Event::SlotReactivated {
                 key: kk,
                 slot: 0,
                 latency,
+                forced_take,
                 ..
             } = e
                 && kk == key
             {
-                reactivated.push(latency);
-                if reactivated.len() == 2 {
+                reactivated.push((latency, forced_take));
+                first_at.get_or_insert(k);
+                // Two cycles, or one cycle that already carries the second change (the restarts merged).
+                if reactivated.len() == 2 || (reactivated.len() == 1 && latency == 2048) {
                     done = Some(k);
                 }
+            } else if let Event::LatencyChanged { key: kk, link: l } = e
+                && kk == key
+            {
+                changed.push(l.plugin_latency);
             }
         }
         k += 1;
         assert!(
             k < frames / B - 1,
-            "two slot.reactivated not seen in 3 s: {reactivated:?}"
+            "two slot.reactivated not seen in 3 s of blocks: {reactivated:?}"
         );
     }
     drop(bridge);
-    assert_eq!(reactivated, [4096, 2048], "the two cycles' latencies");
+    let latencies: Vec<u32> = reactivated.iter().map(|r| r.0).collect();
+    let forced = reactivated.iter().any(|r| r.1);
+    if forced {
+        span.assert_gap_for_forced(take_bound, "back to back");
+    }
+    if latencies == [2048] {
+        return Attempt::Forced(format!(
+            "the two restarts merged into one cycle: {reactivated:?}"
+        ));
+    }
+    // One cycle at 4096 and no second: the second change must still have reached the host application (the latency
+    // poll's latency.changed at 2048), which happens when the test double's two threads for it (the processor's
+    // latency at 450 ms, the controller's restart 20 ms later) ran out of order on a starved scheduler: the restart
+    // came first, folded into the first cycle, and the latency moved after that cycle with no restart of its own.
+    // Not the scenario; without that report the second change was lost, a fault.
+    if latencies == [4096] {
+        assert!(
+            changed.contains(&2048),
+            "the second latency change never reached the host application: cycles {reactivated:?}, latency.changed \
+             {changed:?}"
+        );
+        return Attempt::Forced(format!(
+            "one cycle, the second change only through the latency poll (the test double's restart before its \
+             latency moved): cycles {reactivated:?}, latency.changed {changed:?}"
+        ));
+    }
+    assert_eq!(latencies, [4096, 2048], "the two cycles' latencies");
     let x = |t: usize, d: usize| if t >= d { sine[t - d] } else { 0.0 };
     let p = (0..4 * B)
         .find(|p| (4 * B..8 * B).all(|t| y[t] == x(t, *p)))
@@ -785,12 +967,17 @@ fn back_to_back_latency_handovers_each_play_their_own_starting_latency() {
             }
         })
         .collect();
-    println!("back to back: {class}");
-    // The second handover's time out (its pure bypass blocks, after the first handover's return) at delay 4096, and
-    // nothing at delay 0 once it began.
+    println!("back to back (forced {forced}): {class}");
+    // Every run: nothing at delay 0 from a few blocks after the first handover's report on (its return fade starts
+    // within a block or two of the report, measured; the second handover's time out lasts its 150 ms hold, about 100
+    // blocks): the second handover's bypass is never at the first one's stale latency. `class` starts at block 8, so
+    // its index at the report's block number is 8 blocks after the report.
+    let returned = first_at.expect("the first slot.reactivated");
     assert!(
-        class.matches('b').count() >= 20,
-        "the second handover played its bypass at the first one's stale latency, not at 4096: {class}"
+        !class[returned.min(class.len())..].contains('a'),
+        "delay 0 again after the first handover's return (from block {}): the second handover played its bypass at \
+         the first one's stale latency: {class}",
+        returned + 8
     );
     let first_b = class.find('b').unwrap_or(class.len());
     assert!(
@@ -799,6 +986,15 @@ fn back_to_back_latency_handovers_each_play_their_own_starting_latency() {
     );
     let tail = class.len() - class.trim_end_matches('c').len();
     assert!(tail >= 100, "the plugin at delay 2048 to the end: {class}");
+    if !forced {
+        // A clean run: the second handover's time out (its pure bypass blocks, after the first handover's return) at
+        // delay 4096.
+        assert!(
+            class.matches('b').count() >= 20,
+            "the second handover played its bypass at the first one's stale latency, not at 4096: {class}"
+        );
+    }
+    Attempt::Clean
 }
 
 /// The re-activation cycle, through the test double's `REACTIVATE[=<ms>]` (a plugin

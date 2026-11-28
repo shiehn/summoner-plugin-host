@@ -2,6 +2,14 @@
 
 Summoner is pre-1.0: a minor release may change the public API. Each such change is listed here.
 
+## 0.4.1
+
+### Fixed
+
+- The plugin-latency handover tests no longer fail on slow CI runners: a forced take is judged by the driver's block
+  gap and checked for its own shape, and the crossfade bound is proved on a clean take (the bound is unchanged). No
+  library change.
+
 ## 0.4.0
 
 ### Added
