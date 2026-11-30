@@ -82,12 +82,23 @@ fn a_release_child_has_no_bareget_and_no_test_double() {
     );
 }
 
-/// `cargo tree -e normal -p <package>` (the dependency graph a build of it links, dev-dependencies excluded).
+/// `cargo tree -e normal --target all -p <package>` (the dependency graph a build of it links on any target,
+/// dev-dependencies excluded).
 fn tree(package: &str, args: &[&str]) -> String {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = Command::new(env!("CARGO"))
         .current_dir(&repo)
-        .args(["tree", "--offline", "-e", "normal", "-p", package])
+        // Every target's dependency tables, not only this host's: a macOS-only edge is checked on Linux too.
+        .args([
+            "tree",
+            "--offline",
+            "-e",
+            "normal",
+            "--target",
+            "all",
+            "-p",
+            package,
+        ])
         .args(args)
         .output()
         .expect("cargo tree");

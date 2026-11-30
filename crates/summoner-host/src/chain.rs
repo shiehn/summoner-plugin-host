@@ -1016,30 +1016,20 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
 mod prefault_tests {
     use super::Scratch;
 
-    /// One wired arena for the realtime path (applied to this child's chain thread): every buffer of the chain's
-    /// working set lies in the host application's arena, and storing into it takes no page fault. The control: a
-    /// fresh, untouched heap buffer of the same size faults (else the instrument, `runecraft_rt::os::faults_storing`,
-    /// proves nothing). The fault counter is process-wide and other tests run in parallel, so the bound is a fraction
-    /// of the pages, not zero.
+    /// The arena's working set for the realtime path, built and checked under the process's memlock soft limit
+    /// `limit` (bytes; `u64::MAX` is unlimited). Returns how many scratch buffers were left unwired.
     ///
-    /// Wiring depends on this process's `RLIMIT_MEMLOCK`, so the test reads it. With room for the working set
-    /// ([`WIRES`] or more, or unlimited) every buffer is in a wired chunk or large region (`RtArena::contains` says
-    /// `Some(true)`). Below [`UNWIRES`] the arena's defined degraded mode must show: a refused `mlock` leaves the
-    /// region usable, prefaulted and counted (`lock_refused` or `over_cap`, and `unwired_bytes`), so at least one
-    /// buffer is `Some(false)` and still stores without faults. Between the two, either is allowed, but an unwired
-    /// buffer is always counted.
-    /// The memlock limit (bytes) with room to wire the working set: the arena holds about 24 MiB wired once it is
-    /// built (measured on Linux), so 64 MiB leaves room for the other tests sharing the process.
-    const WIRES: u64 = 64 << 20;
-    /// Below this memlock limit (bytes) part of the working set cannot be wired (measured on Linux: at 16 MiB one
-    /// buffer is left unwired, at 8 MiB three).
-    const UNWIRES: u64 = 16 << 20;
-
-    #[test]
-    fn the_chain_scratch_is_wired_arena_memory() {
-        let limit = runecraft_rt::os::memlock_limit()
-            .expect("getrlimit(RLIMIT_MEMLOCK)")
-            .soft;
+    /// Every buffer of the chain's working set lies in the host application's arena, storing into it takes no page
+    /// fault, and pushing into the `--stats` capacity faults nothing. The control: a fresh, untouched heap buffer of
+    /// the same size faults (else the instrument, `runecraft_rt::os::faults_storing`, proves nothing). The fault
+    /// counter is process-wide and other tests run in parallel, so the bound is a fraction of the pages, not zero.
+    ///
+    /// Wiring follows the limit. Unlimited: every buffer is in a wired chunk or large region (`RtArena::contains`
+    /// says `Some(true)`). On Linux, which holds `mlock` to the limit, a limit below the scratch buffers' own bytes
+    /// cannot wire them all, so at least one is `Some(false)`. Whatever the limit, an unwired buffer is the arena's
+    /// defined degraded mode: usable, prefaulted (so the fault bounds above still hold) and counted (`lock_refused` or
+    /// `over_cap`, and `unwired_bytes`).
+    fn exercise(limit: u64) -> usize {
         let arena = runecraft_rt::arena::RtArena::global();
         arena.init();
         let mf = 1 << 20; // 4 MiB per buffer: the arena's large-object path
@@ -1059,13 +1049,15 @@ mod prefault_tests {
             std::iter::empty(),
         );
         let mut unwired = 0;
+        let mut scratch_bytes = 0u64;
         for b in s.bufs.iter_mut().chain(s.byp.iter_mut()) {
+            scratch_bytes += (b.len() * 4) as u64;
             match arena.contains(b.as_ptr().cast(), b.len() * 4) {
                 Some(true) => {}
                 Some(false) => {
                     assert!(
-                        limit < WIRES,
-                        "a scratch buffer left unwired with memlock {limit} bytes"
+                        limit != u64::MAX,
+                        "a scratch buffer left unwired with no memlock limit"
                     );
                     unwired += 1;
                 }
@@ -1078,10 +1070,10 @@ mod prefault_tests {
             );
             assert!(b.iter().all(|x| *x == 0.0), "still zeros");
         }
-        if limit < UNWIRES {
+        if cfg!(target_os = "linux") && limit < scratch_bytes {
             assert!(
                 unwired > 0,
-                "memlock {limit} bytes, yet every scratch buffer is wired"
+                "memlock {limit} bytes is below the scratch's {scratch_bytes}, yet every buffer is wired"
             );
         }
         if unwired > 0 {
@@ -1106,6 +1098,61 @@ mod prefault_tests {
         assert!(
             pushed <= (cap as u64 * 8 / 16_384) / 8,
             "{pushed} faults pushing {cap} stats"
+        );
+        unwired
+    }
+
+    /// The working set under this process's own memlock limit, whatever it is.
+    #[test]
+    fn the_chain_scratch_is_wired_arena_memory() {
+        let limit = runecraft_rt::os::memlock_limit()
+            .expect("getrlimit(RLIMIT_MEMLOCK)")
+            .soft;
+        exercise(limit);
+    }
+
+    /// The degraded mode, on every Linux host: this test runs itself again as a child process that lowers its own
+    /// soft `RLIMIT_MEMLOCK` (no privilege needed) to half of one scratch buffer before the arena maps anything, so
+    /// no buffer can be wired. Each must then be unwired, counted and prefaulted ([`exercise`]'s checks). The parent
+    /// requires the child's own run of exactly this test to pass.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn below_the_memlock_limit_the_scratch_is_unwired_counted_and_prefaulted() {
+        const CHILD: &str = "SUMMONER_TEST_ARENA_MEMLOCK_CHILD";
+        const NAME: &str = "chain::prefault_tests::below_the_memlock_limit_the_scratch_is_unwired_counted_and_prefaulted";
+        if std::env::var_os(CHILD).is_none() {
+            let out =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                    .args(["--exact", NAME, "--test-threads", "1", "--nocapture"])
+                    .env(CHILD, "1")
+                    .output()
+                    .expect("the child test");
+            let all = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "the child failed:\n{all}");
+            assert!(
+                all.contains("test result: ok. 1 passed"),
+                "the child did not run the test:\n{all}"
+            );
+            return;
+        }
+        let limit = ((1u64 << 20) * 4) / 2;
+        assert!(
+            runecraft_rt::os::set_memlock_soft_limit(limit),
+            "lowering the soft memlock limit"
+        );
+        assert_eq!(
+            runecraft_rt::os::memlock_limit().map(|l| l.soft),
+            Some(limit),
+            "the lowered limit reads back"
+        );
+        let unwired = exercise(limit);
+        assert_eq!(
+            unwired, 4,
+            "every scratch buffer is unwired below one buffer's bytes"
         );
     }
 }
