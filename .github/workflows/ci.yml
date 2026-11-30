@@ -66,7 +66,12 @@ jobs:
       - run: ls "$SUMMONER_VST3_SDK_CACHE"/.fetch-*-vst3sdk >/dev/null 2>&1 || tools/fetch-vst3-subs.sh --superproject
       - run: cargo clippy -p summoner-host -p summoner-sys --all-targets --locked -- -D warnings
       - run: cargo clippy -p summoner-host -p summoner-sys --all-targets --locked --features summoner-host/test-hooks,summoner-proc/test-hooks -- -D warnings
-      - run: cargo test -p summoner-host -p summoner-sys --locked --no-fail-fast --features summoner-host/test-hooks,summoner-proc/test-hooks -- --test-threads 2
+      # The realtime arena wires its blocks (mlock). The runner's default RLIMIT_MEMLOCK (8 MiB) is below the chain
+      # scratch test's working set (4 MiB buffers), so this step lifts the limit for its own shell and its children.
+      - run: |
+          sudo prlimit --pid $$ --memlock=unlimited:unlimited
+          ulimit -l
+          cargo test -p summoner-host -p summoner-sys --locked --no-fail-fast --features summoner-host/test-hooks,summoner-proc/test-hooks -- --test-threads 2
   windows:
     # macOS and Windows run on the public repository, and on demand elsewhere (private copies push often).
     if: github.repository == 'shiehn/summoner-plugin-host' || github.event_name == 'workflow_dispatch'
