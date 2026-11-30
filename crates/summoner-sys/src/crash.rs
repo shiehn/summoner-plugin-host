@@ -30,6 +30,7 @@
 //! plugin creates itself (`pthread_create`) has no alternate stack: a stack overflow on it faults again inside the
 //! handler and the kernel ends the process without a log. A fix (a `sigaltstack` per foreign thread, installed by a
 //! `pthread_create` interposer or at the thread's first call into the host) is future work, if a real plugin shows it.
+use std::cell::UnsafeCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use summoner_proto::host_names::{CRASH_BANNER, CRASH_LOG_STEM, crash_log_name};
@@ -114,8 +115,12 @@ struct Line<const N: usize> {
 }
 
 impl<const N: usize> Line<N> {
-    fn new() -> Self {
+    const fn new() -> Self {
         Line { b: [0; N], n: 0 }
+    }
+    fn clear(&mut self) -> &mut Self {
+        self.n = 0;
+        self
     }
     fn bytes(&mut self, s: &[u8]) -> &mut Self {
         let k = s.len().min(N - self.n);
@@ -154,6 +159,35 @@ impl<const N: usize> Line<N> {
         &self.b[..self.n]
     }
 }
+
+/// The handler's working memory: its formatted lines and its backtrace frames. It lives in a static, not on the
+/// handler's stack, because the handler runs on the thread's alternate signal stack, which can be small (8 KiB on
+/// some systems), and a nested fatal signal pushes its own frame onto that same stack.
+struct Scratch {
+    path: Line<640>,
+    head: Line<160>,
+    diag: Line<320>,
+    crumb: Line<288>,
+    notice: Line<800>,
+    frames: [*mut libc::c_void; 64],
+}
+
+/// [`Scratch`] behind the handler's one admitted run.
+struct HandlerScratch(UnsafeCell<Scratch>);
+
+// SAFETY: the cell is only reached through `handler` after `IN_HANDLER` flipped from false to true, which happens
+// once per process; every later entry (a nested fatal signal, or another thread's) leaves through `die_of` before
+// touching it. So at most one execution context ever holds the reference.
+unsafe impl Sync for HandlerScratch {}
+
+static SCRATCH: HandlerScratch = HandlerScratch(UnsafeCell::new(Scratch {
+    path: Line::new(),
+    head: Line::new(),
+    diag: Line::new(),
+    crumb: Line::new(),
+    notice: Line::new(),
+    frames: [std::ptr::null_mut(); 64],
+}));
 
 /// "plugin-op: <op> <detail>\n", or empty when no op is in flight.
 fn breadcrumb_line(out: &mut Line<288>) {
@@ -210,9 +244,19 @@ extern "C" fn handler(sig: libc::c_int) {
     if IN_HANDLER.swap(true, Ordering::AcqRel) {
         return die_of(sig); // a fault inside the handler: no second log on a stack we no longer trust
     }
+    // SAFETY: IN_HANDLER was false and is now true, so this is the process's one admitted handler run and nothing
+    // else reaches SCRATCH (see `HandlerScratch`); the reference lives only until this run dies.
+    let Scratch {
+        path,
+        head,
+        diag,
+        crumb,
+        notice,
+        frames,
+    } = unsafe { &mut *SCRATCH.0.get() };
     let pid = std::process::id() as i64; // getpid(2): async-signal-safe
-    let mut path = Line::<640>::new();
-    path.atomics(&DIR, &DIR_LEN)
+    path.clear()
+        .atomics(&DIR, &DIR_LEN)
         .bytes(b"/")
         .bytes(CRASH_LOG_STEM.as_bytes())
         .bytes(b"-")
@@ -244,8 +288,8 @@ extern "C" fn handler(sig: libc::c_int) {
     if to_stderr {
         fd = libc::STDERR_FILENO;
     }
-    let mut head = Line::<160>::new();
-    head.bytes(b"\n")
+    head.clear()
+        .bytes(b"\n")
         .bytes(CRASH_BANNER.as_bytes())
         .bytes(b"\nSignal: ")
         .bytes(signal_name(sig))
@@ -258,8 +302,8 @@ extern "C" fn handler(sig: libc::c_int) {
     if DIAG_LEN.load(Ordering::Acquire) > 0 {
         // The diagnostic log's file and the last seq it flushed (no ring is formatted here), in the host application's
         // token: `diag <file name> seq <n>`.
-        let mut diag = Line::<320>::new();
-        diag.bytes(b"diag ")
+        diag.clear()
+            .bytes(b"diag ")
             .atomics(&DIAG, &DIAG_LEN)
             .bytes(b" seq ")
             .num(DIAG_SEQ.get().map_or(0, |f| f()) as i64)
@@ -271,22 +315,21 @@ extern "C" fn handler(sig: libc::c_int) {
         // SAFETY: raise(2) has no memory preconditions; SIGBUS is not blocked here, so it re-enters the handler.
         unsafe { libc::raise(libc::SIGBUS) };
     }
-    let mut frames = [std::ptr::null_mut::<libc::c_void>(); 64];
     // SAFETY: `frames` holds 64 writable pointers; backtrace writes at most that many and returns the count, which
     // backtrace_symbols_fd reads back from the same buffer.
     unsafe {
         let n = libc::backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int);
         libc::backtrace_symbols_fd(frames.as_ptr(), n, fd);
     }
-    let mut crumb = Line::<288>::new();
-    breadcrumb_line(&mut crumb);
+    crumb.clear();
+    breadcrumb_line(crumb);
     write_all(fd, crumb.as_slice());
     if fd != libc::STDERR_FILENO {
         // SAFETY: fd was opened above by this handler and is closed once.
         unsafe { libc::close(fd) };
     }
-    let mut notice = Line::<800>::new();
     notice
+        .clear()
         .bytes(b"[summoner-host] FATAL ")
         .bytes(signal_name(sig))
         .bytes(if to_stderr {

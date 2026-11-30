@@ -62,8 +62,16 @@ fn main() {
     assert!(gone, "the child exits within the timeout");
     child.wait().expect("reap the child");
 
-    let (qos, priority) = summoner_sys::qos::current().expect("this thread's QoS class");
-    println!("the child exited; this thread runs at {qos:?} (relative priority {priority})");
+    match summoner_sys::qos::current() {
+        Ok((qos, priority)) => {
+            println!("the child exited; this thread runs at {qos:?} (relative priority {priority})")
+        }
+        // Linux has no thread QoS class: the read is a typed Unsupported, never a made-up class.
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            println!("the child exited; this OS has no thread QoS class ({e})")
+        }
+        Err(e) => panic!("this thread's QoS class: {e}"),
+    }
 
     let digest = summoner_sys::sha256::hex(b"abc");
     // The well-known test vector: 64 hex digits, starting `ba7816bf`.
