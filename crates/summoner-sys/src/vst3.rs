@@ -21,6 +21,8 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+mod class_id;
+
 #[repr(C)]
 struct RawModule {
     _p: [u8; 0],
@@ -292,7 +294,7 @@ fn cstr(b: &[c_char]) -> String {
 /// A factory class (`PClassInfo` / `PClassInfo2`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassInfo {
-    /// The class id.
+    /// The canonical class ID used by moduleinfo and portable descriptors.
     pub cid: [u8; 16],
     /// The class cardinality (`kManyInstances` or a count).
     pub cardinality: i32,
@@ -388,7 +390,7 @@ impl Module {
                 // SAFETY: `raw` is live, `i` is in 0..count, `c` is a live out-parameter.
                 (unsafe { summoner_vst3_class_get(self.raw.as_ptr(), i, &mut c) } == OK).then(
                     || ClassInfo {
-                        cid: c.cid,
+                        cid: class_id::from_sdk(c.cid),
                         cardinality: c.cardinality,
                         class_flags: c.class_flags,
                         category: cstr(&c.category),
@@ -411,17 +413,18 @@ impl Module {
         cstr(&buf)
     }
 
-    /// Creates the class `cid`: its component and controller, initialized, connected, synced. The instance holds
-    /// the module.
+    /// Creates the class identified by the canonical `cid`. The component and controller are initialized, connected
+    /// and synced. The instance holds the module.
     pub fn create(module: &Arc<Module>, cid: &[u8; 16]) -> Result<Instance, Error> {
+        let sdk_cid = class_id::to_sdk(cid);
         let mut out = std::ptr::null_mut();
         let mut err = [0 as c_char; 512];
         // SAFETY: `raw` is a live module (the Arc keeps it so, and the new plugin's Raw holds a clone of that Arc);
-        // `cid` is 16 bytes; `out` and `err` are live out-parameters.
+        // `sdk_cid` is 16 bytes in native SDK order; `out` and `err` are live out-parameters.
         let rc = unsafe {
             summoner_vst3_plugin_create(
                 module.raw.as_ptr(),
-                cid.as_ptr(),
+                sdk_cid.as_ptr(),
                 &mut out,
                 err.as_mut_ptr(),
                 err.len(),
