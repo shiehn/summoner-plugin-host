@@ -1017,12 +1017,29 @@ mod prefault_tests {
     use super::Scratch;
 
     /// One wired arena for the realtime path (applied to this child's chain thread): every buffer of the chain's
-    /// working set lies in the host application's arena, in a wired chunk or large region (`RtArena::contains` says
-    /// `Some(true)`), and storing into it takes no page fault. The control: a fresh, untouched heap buffer of the same
-    /// size faults (else the instrument, `runecraft_rt::os::faults_storing`, proves nothing). The fault counter is
-    /// process-wide and other tests run in parallel, so the bound is a fraction of the pages, not zero.
+    /// working set lies in the host application's arena, and storing into it takes no page fault. The control: a
+    /// fresh, untouched heap buffer of the same size faults (else the instrument, `runecraft_rt::os::faults_storing`,
+    /// proves nothing). The fault counter is process-wide and other tests run in parallel, so the bound is a fraction
+    /// of the pages, not zero.
+    ///
+    /// Wiring depends on this process's `RLIMIT_MEMLOCK`, so the test reads it. With room for the working set
+    /// ([`WIRES`] or more, or unlimited) every buffer is in a wired chunk or large region (`RtArena::contains` says
+    /// `Some(true)`). Below [`UNWIRES`] the arena's defined degraded mode must show: a refused `mlock` leaves the
+    /// region usable, prefaulted and counted (`lock_refused` or `over_cap`, and `unwired_bytes`), so at least one
+    /// buffer is `Some(false)` and still stores without faults. Between the two, either is allowed, but an unwired
+    /// buffer is always counted.
+    /// The memlock limit (bytes) with room to wire the working set: the arena holds about 24 MiB wired once it is
+    /// built (measured on Linux), so 64 MiB leaves room for the other tests sharing the process.
+    const WIRES: u64 = 64 << 20;
+    /// Below this memlock limit (bytes) part of the working set cannot be wired (measured on Linux: at 16 MiB one
+    /// buffer is left unwired, at 8 MiB three).
+    const UNWIRES: u64 = 16 << 20;
+
     #[test]
     fn the_chain_scratch_is_wired_arena_memory() {
+        let limit = runecraft_rt::os::memlock_limit()
+            .expect("getrlimit(RLIMIT_MEMLOCK)")
+            .soft;
         let arena = runecraft_rt::arena::RtArena::global();
         arena.init();
         let mf = 1 << 20; // 4 MiB per buffer: the arena's large-object path
@@ -1041,9 +1058,19 @@ mod prefault_tests {
             crate::diag::RtLog::none(),
             std::iter::empty(),
         );
+        let mut unwired = 0;
         for b in s.bufs.iter_mut().chain(s.byp.iter_mut()) {
-            let wired = arena.contains(b.as_ptr().cast(), b.len() * 4);
-            assert_eq!(wired, Some(true), "a scratch buffer in a wired arena block");
+            match arena.contains(b.as_ptr().cast(), b.len() * 4) {
+                Some(true) => {}
+                Some(false) => {
+                    assert!(
+                        limit < WIRES,
+                        "a scratch buffer left unwired with memlock {limit} bytes"
+                    );
+                    unwired += 1;
+                }
+                None => panic!("a scratch buffer outside the arena"),
+            }
             let f = runecraft_rt::os::faults_storing(b, 0.0);
             assert!(
                 f <= pages / 8,
@@ -1051,7 +1078,24 @@ mod prefault_tests {
             );
             assert!(b.iter().all(|x| *x == 0.0), "still zeros");
         }
-        // The pushed-into buffers: their capacity is wired too, and a push faults nothing.
+        if limit < UNWIRES {
+            assert!(
+                unwired > 0,
+                "memlock {limit} bytes, yet every scratch buffer is wired"
+            );
+        }
+        if unwired > 0 {
+            let st = arena.stats();
+            assert!(
+                st.lock_refused + st.over_cap > 0 && st.unwired_bytes > 0,
+                "{unwired} unwired scratch buffers, uncounted: lock_refused {} over_cap {} unwired_bytes {}",
+                st.lock_refused,
+                st.over_cap,
+                st.unwired_bytes
+            );
+        }
+        // The pushed-into buffers: their capacity is in the arena too (wired, or prefaulted where memlock refused),
+        // and a push faults nothing.
         let cap = s.stats.capacity();
         let before = runecraft_rt::os::minor_faults();
         for _ in 0..cap {
