@@ -299,7 +299,7 @@ pub fn validate(t: &Target, _format: Format, steps: &dyn Step) -> Result<(), (Re
         Load::Vst3(d) => Arc::new(
             summoner_format_vst3::load(d, ch_in, 2).map_err(|e| (Reason::Instantiate, e.into()))?,
         ),
-        // By the bundle's path and the entry's codes (two entries can share an XOR id).
+        // By the bundle's path and the entry's codes (all three codes, never the first entry).
         Load::Au(d) => Arc::new(
             summoner_format_au::load(d, ch_in, 2).map_err(|e| (Reason::Instantiate, e.into()))?,
         ),

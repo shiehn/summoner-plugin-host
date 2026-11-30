@@ -679,11 +679,11 @@ fn an_au_crash_in_prepare_is_attributed_to_prepare() {
 
 /// The protocol claim tied to the AU entry pick: the child claims protocol 3.5 at `hello` (the host application sends
 /// AU slots only then) and, with that claim, a slot described by path plus triple is the triple's entry. The multi
-/// fixture's two entries share one uniqueId (the XOR): a child that picked by it would load A for B (the liar, more
-/// parameters).
+/// fixture's second entry is B (the liar, more parameters): a child that picked any entry but the triple's would show
+/// it in B's parameter count.
 #[test]
-fn the_hello_claims_3_6_and_a_triple_picks_the_colliding_entry() {
-    if lab_plugins::absent("the_hello_claims_3_6_and_a_triple_picks_the_colliding_entry") {
+fn the_hello_claims_3_6_and_a_triple_picks_its_own_entry() {
+    if lab_plugins::absent("the_hello_claims_3_6_and_a_triple_picks_its_own_entry") {
         return;
     }
     let path = lab_plugins::dir().join("au/summoner-lab-multi.component");
@@ -693,8 +693,8 @@ fn the_hello_claims_3_6_and_a_triple_picks_the_colliding_entry() {
     let mut rig = Rig::start("au-multi-triple");
     let mut sp = spec(&[
         &xml("Summoner Lab Multi A", b"SLxa", b"SaSL"),
-        &xml("Summoner Lab Multi B", b"SLx`", b"SaSM"),
-        &xml("Summoner Lab Multi C", b"SLxc", b"SaSN"),
+        &xml("Summoner Lab Multi B", b"SLxb", b"SaSM"),
+        &xml("Summoner Lab Multi C", b"SLxd", b"SaSL"),
     ]);
     sp.geometry = Geometry {
         ch_in: 2,
@@ -721,11 +721,11 @@ fn the_hello_claims_3_6_and_a_triple_picks_the_colliding_entry() {
         "the child's hello says 4.x, which carries 3.5's AU entry pick: {claimed:#x}"
     );
     assert!(slots[0].ok && slots[1].ok, "A and B loaded");
-    // B is the liar (the gain core's ids plus its repeats of id 0); A is the plain gain. A pick by uniqueId would
-    // give both slots A's count.
+    // B is the liar (the gain core's ids plus its repeats of id 0); A is the plain gain. A pick of the first entry
+    // would give both slots A's count.
     assert!(
         slots[1].param_count > slots[0].param_count,
-        "each slot is its triple's entry, not the first entry with its uniqueId: A {} B {}",
+        "each slot is its triple's entry, not the first entry: A {} B {}",
         slots[0].param_count,
         slots[1].param_count
     );

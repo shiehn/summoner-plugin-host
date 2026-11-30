@@ -3772,7 +3772,7 @@ mod scan_mode {
                                 }
                                 vec![c]
                             } else {
-                                // uniqueId 0x5ca7: the class id's last word (its three first are 0).
+                                // A class ID of zero bytes but its last two (0x5c, 0xa7).
                                 vec![fake_vst3_class(
                                     s.path(),
                                     "fake-scan",

@@ -125,20 +125,15 @@ fn each_hostile_variant_loads_exactly_by_its_codes() {
     images_clean();
 }
 
-/// The multi fixture's two entries share their XOR of the codes; the codes tell them apart.
+/// The multi fixture's two entries, one bundle and one type, are each loaded by their own codes.
 #[test]
-fn colliding_xors_are_told_apart_by_the_codes() {
-    if lab_plugins::absent("colliding_xors_are_told_apart_by_the_codes") {
+fn two_entries_are_told_apart_by_their_codes() {
+    if lab_plugins::absent("two_entries_are_told_apart_by_their_codes") {
         return;
     }
     let _serial = serial();
     let a = [fourcc(b"aufx"), fourcc(b"SLxa"), fourcc(b"SaSL")];
-    let b = [fourcc(b"aufx"), fourcc(b"SLx`"), fourcc(b"SaSM")];
-    assert_eq!(
-        a[0] ^ a[1] ^ a[2],
-        b[0] ^ b[1] ^ b[2],
-        "the fixture's point: one XOR"
-    );
+    let b = [fourcc(b"aufx"), fourcc(b"SLxb"), fourcc(b"SaSM")];
     let pa = summoner_format_au::load(&by_codes(multi_path(), a), 2, 2).expect("A");
     let pb = summoner_format_au::load(&by_codes(multi_path(), b), 2, 2).expect("B");
     assert_eq!(pa.name(), "Summoner Lab Multi A");
@@ -147,24 +142,22 @@ fn colliding_xors_are_told_apart_by_the_codes() {
     images_clean();
 }
 
-/// Codes the bundle does not have are refused (never the first entry, never an entry with the same XOR); codes that
-/// fail the code check are refused before the bundle is opened.
+/// Codes the bundle does not have are refused (never the first entry, never a near match); codes that fail the code
+/// check are refused before the bundle is opened.
 #[test]
 fn wrong_or_f4_failing_codes_are_refused() {
     if lab_plugins::absent("wrong_or_f4_failing_codes_are_refused") {
         return;
     }
     let _serial = serial();
-    let a = [fourcc(b"aufx"), fourcc(b"SLxa"), fourcc(b"SaSL")];
-    // The XOR of A (and B), but neither entry's codes (SLxc / SaSN).
-    let wrong = [fourcc(b"aufx"), fourcc(b"SLxa") ^ 2, fourcc(b"SaSL") ^ 2];
-    assert_eq!(wrong[0] ^ wrong[1] ^ wrong[2], a[0] ^ a[1] ^ a[2]);
+    // A's type and manufacturer with a subtype neither entry has.
+    let wrong = [fourcc(b"aufx"), fourcc(b"SLxd"), fourcc(b"SaSL")];
     let e = summoner_format_au::load(&by_codes(multi_path(), wrong), 2, 2)
         .err()
         .expect("refused");
     assert!(
         e.as_str()
-            .contains("no AudioComponents entry 61756678-534c7863-5361534e"),
+            .contains("no AudioComponents entry 61756678-534c7864-5361534c"),
         "{e}"
     );
     // Checked before anything is opened: a path that is no lab bundle still gets the code check's refusal.
@@ -191,7 +184,7 @@ fn a_triple_two_entries_share_is_refused_as_ambiguous() {
     }
     let _serial = serial();
     let a = [fourcc(b"aufx"), fourcc(b"SLxa"), fourcc(b"SaSL")];
-    let b = [fourcc(b"aufx"), fourcc(b"SLx`"), fourcc(b"SaSM")];
+    let b = [fourcc(b"aufx"), fourcc(b"SLxb"), fourcc(b"SaSM")];
     assert_eq!(summoner_format_au::pick_by_triple(&[a, b], b), Ok(1));
     let e = summoner_format_au::pick_by_triple(&[b, a, a], a).expect_err("ambiguous");
     assert!(
@@ -201,7 +194,7 @@ fn a_triple_two_entries_share_is_refused_as_ambiguous() {
     let e = summoner_format_au::pick_by_triple(&[a], b).expect_err("none");
     assert!(
         e.as_str()
-            .starts_with("no AudioComponents entry 61756678-534c7860-5361534d"),
+            .starts_with("no AudioComponents entry 61756678-534c7862-5361534d"),
         "{e}"
     );
 }

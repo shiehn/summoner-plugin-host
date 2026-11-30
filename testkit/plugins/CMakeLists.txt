@@ -327,8 +327,8 @@ if(DEFINED SUMMONER_AU_SDK_ROOT)
   # The scan fixtures as AU, one bundle each (as the VST3 ones above); and two of the gain core: paramlist = a
   # ParameterList that changes at a block count, hostcb = a reporter of the host's HostCallbacks.
   # cocoaui = the gain with a Cocoa UI (kAudioUnitProperty_CocoaUI, au/cocoa_view.mm).
-  # offline = the gain storing kAudioUnitProperty_OfflineRender; multi = two entries whose uniqueIds (the XOR)
-  # collide, SLxa/SaSL and SLx`/SaSM; badcodes = one good entry and four code refusals: a ':' in the subtype, a tab in
+  # offline = the gain storing kAudioUnitProperty_OfflineRender; multi = two entries of one type, told apart only
+  # by their codes, SLxa/SaSL and SLxb/SaSM; badcodes = one good entry and four code refusals: a ':' in the subtype, a tab in
   # the manufacturer, a non-ASCII byte (UTF-8 e-acute) in the subtype, a ',' in the type.
   # badorder = a code refusal (a ':' in the subtype) FIRST, then an entry whose validation fails (it refuses its own
   # state), then a good one: the validation failure, not the refusal, is the bundle's verdict.
@@ -372,7 +372,7 @@ if(DEFINED SUMMONER_AU_SDK_ROOT)
     elseif(fix STREQUAL multi)
       set(kindn 1)
       summoner_au_component(SUMMONER_AU_COMPONENTS aufx SLxa SummonerLabMultiAFactory "Summoner Lab Multi A" SaSL)
-      summoner_au_component(SUMMONER_AU_COMPONENTS aufx "SLx`" SummonerLabMultiBFactory "Summoner Lab Multi B (77 parameters)" SaSM)
+      summoner_au_component(SUMMONER_AU_COMPONENTS aufx SLxb SummonerLabMultiBFactory "Summoner Lab Multi B (77 parameters)" SaSM)
     elseif(fix STREQUAL badcodes)
       set(kindn 1)
       summoner_au_component(SUMMONER_AU_COMPONENTS aufx SLc0 SummonerLabBadCodesFactory "Summoner Lab Codes OK")

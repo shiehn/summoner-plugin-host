@@ -641,8 +641,8 @@ fn the_lab_aus_report_their_plists_codes_and_version() {
     );
 }
 
-/// A multi-entry bundle: one class per entry, each with its own entry's codes (never the first's), even where the two
-/// codes' XORs collide (the multi fixture).
+/// A multi-entry bundle (the multi fixture): one class per entry, each with its own entry's codes (never the
+/// first's).
 #[test]
 fn a_multi_entry_bundle_reports_each_entrys_own_codes() {
     if lab_plugins::absent("a_multi_entry_bundle_reports_each_entrys_own_codes") {
@@ -663,7 +663,7 @@ fn a_multi_entry_bundle_reports_each_entrys_own_codes() {
     }
     assert_ne!(d[0]["auCodes"], d[1]["auCodes"]);
     assert_eq!(
-        d[1]["auCodes"], "61756678-534c7860-5361534d",
+        d[1]["auCodes"], "61756678-534c7862-5361534d",
         "entry 1's own codes"
     );
 }

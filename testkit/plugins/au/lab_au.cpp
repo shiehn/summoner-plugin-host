@@ -854,8 +854,8 @@ SUMMONER_LAB_FACTORY(SummonerLabCocoaUiFactory, AUBaseFactory, sas::lab::au::Pla
 // The gain core storing kAudioUnitProperty_OfflineRender (above).
 SUMMONER_LAB_FACTORY(SummonerLabOfflineFactory, AUBaseFactory, sas::lab::au::Plain)
 #elif defined(SUMMONER_LAB_FIXTURE_MULTI)
-// Two entries whose uniqueIds (the XOR) collide, told apart only by their triples; B is the 77-parameter
-// liar, so a host that picks A for B shows it in its parameter count.
+// Two entries of one type, told apart only by their triples; B is the 77-parameter liar, so a host that
+// picks A for B shows it in its parameter count.
 SUMMONER_LAB_FACTORY(SummonerLabMultiAFactory, AUBaseFactory, sas::lab::au::Plain)
 SUMMONER_LAB_FACTORY(SummonerLabMultiBFactory, AUBaseFactory, sas::lab::au::Liar)
 #elif defined(SUMMONER_LAB_FIXTURE_BADCODES)

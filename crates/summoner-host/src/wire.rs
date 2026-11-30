@@ -29,7 +29,7 @@ pub type Writer = Arc<Mutex<UnixStream>>;
 /// host/tests/reader_edges.rs's `the_hello_claims_3_6_and_log_set_is_answered_inline` ties the claim to `log.set`. 3.5
 /// = `auCodes` + `auVersion` in the scan, the AU entry picked by its type, subtype and manufacturer codes, and no
 /// `kAudioUnitProperty_OfflineRender` on a render set's AU slot; the host application sends AU slots only at 3.5 or
-/// later. host/tests/au.rs's `the_hello_claims_3_6_and_a_triple_picks_the_colliding_entry` ties the claim to the AU
+/// later. host/tests/au.rs's `the_hello_claims_3_6_and_a_triple_picks_its_own_entry` ties the claim to the AU
 /// entry pick.
 pub const PROTOCOL: u32 = 4 << 16;
 

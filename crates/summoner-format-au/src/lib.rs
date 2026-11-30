@@ -33,7 +33,7 @@ const MAX_CH: usize = 2;
 
 /// Resolves a slot (protocol 4.0): the bundle by its absolute path, through the loading policy, registered
 /// in-process (never the system registry), and the ONE `AudioComponents` entry whose three codes are the slot's
-/// (never the first entry, never an XOR id, which two entries can share).
+/// (never the first entry, never a match on fewer than all three codes).
 fn resolve(d: &Description) -> Result<(Component, String), String> {
     desc::check_codes(d.codes).map_err(|why| format!("{}: {why}", d.file))?;
     let path = Path::new(&d.file);
