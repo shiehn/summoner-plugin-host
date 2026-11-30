@@ -160,6 +160,26 @@ fn wrong_or_f4_failing_codes_are_refused() {
             .contains("no AudioComponents entry 61756678-534c7864-5361534c"),
         "{e}"
     );
+    // A's codes but a manufacturer, then a type, the bundle does not have: every code takes part in the match.
+    for (absent, hex) in [
+        (
+            [fourcc(b"aufx"), fourcc(b"SLxa"), fourcc(b"SaSX")],
+            "61756678-534c7861-53615358",
+        ),
+        (
+            [fourcc(b"aumf"), fourcc(b"SLxa"), fourcc(b"SaSL")],
+            "61756d66-534c7861-5361534c",
+        ),
+    ] {
+        let e = summoner_format_au::load(&by_codes(multi_path(), absent), 2, 2)
+            .err()
+            .expect("refused");
+        assert!(
+            e.as_str()
+                .contains(&format!("no AudioComponents entry {hex}")),
+            "{e}"
+        );
+    }
     // Checked before anything is opened: a path that is no lab bundle still gets the code check's refusal.
     let e = summoner_format_au::load(
         &by_codes(
@@ -197,6 +217,15 @@ fn a_triple_two_entries_share_is_refused_as_ambiguous() {
             .starts_with("no AudioComponents entry 61756678-534c7862-5361534d"),
         "{e}"
     );
+    // One code off, in each position: a manufacturer, a subtype and a type the entries lack are each "none".
+    for absent in [
+        [fourcc(b"aufx"), fourcc(b"SLxa"), fourcc(b"SaSX")],
+        [fourcc(b"aufx"), fourcc(b"SLxd"), fourcc(b"SaSL")],
+        [fourcc(b"aumf"), fourcc(b"SLxa"), fourcc(b"SaSL")],
+    ] {
+        let e = summoner_format_au::pick_by_triple(&[a, b], absent).expect_err("none");
+        assert!(e.as_str().starts_with("no AudioComponents entry"), "{e}");
+    }
 }
 
 /// A lab AU parameter flagged
