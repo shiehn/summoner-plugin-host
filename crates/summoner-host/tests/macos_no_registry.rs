@@ -2,6 +2,7 @@
 //! plugins is checked twice: no undefined symbol `AudioComponentFindNext`, `AudioComponentCount` or
 //! `AudioComponentCopyName` (`nm -u`), and none of those three names anywhere in its bytes, so a `dlsym` by name cannot
 //! slip past the symbol check either.
+#![cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

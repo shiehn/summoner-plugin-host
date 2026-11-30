@@ -867,8 +867,10 @@ mod tests {
             .expect("nm");
         assert!(out.status.success(), "nm {}", lib.display());
         let syms = String::from_utf8_lossy(&out.stdout);
+        // The control that nm read the shim's symbols; Mach-O spells C symbols with a leading `_`, ELF does not.
         assert!(
-            syms.contains("_summoner_vst3_module_open"),
+            syms.lines()
+                .any(|l| l.trim().trim_start_matches('_') == "summoner_vst3_module_open"),
             "nm read the shim: {}",
             lib.display()
         );

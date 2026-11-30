@@ -440,6 +440,11 @@ fn main() {
     let slot0 = runecraft_ipc::bridge::take_registered_port();
     if opts.scan {
         // The scan child: no mach channel (slot 0 is taken and dropped), no chains; the orphan watch as ever.
+        // A send right on macOS, released here; plain data where Mach is unsupported.
+        #[allow(
+            clippy::drop_non_drop,
+            reason = "MachSend implements Drop on macOS only"
+        )]
         drop(slot0);
         watch_parent(opts.parent_pid);
         let sock = UnixStream::from(fd);
