@@ -21,11 +21,15 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
 - `summoner_sys::images::try_loaded`: the loaded images, or the error that kept them from being observed.
 - Linux CI tests the host program and `summoner-sys` (without lab plugins).
 
-### Changed
+### Changed (breaking, on macOS)
 
-- `summoner_sys::images::loaded` is replaced by `try_loaded`, which returns the observation error instead of
-  panicking.
-- `summoner_sys::dyld` is no longer public: it is macOS's body of the loaded-image list (`images::try_loaded`).
+- `summoner_sys::images::loaded` is removed; use `try_loaded`, which returns the observation error instead of
+  panicking (`loaded()` returned `Vec<PathBuf>`, `try_loaded()` returns `io::Result<Vec<PathBuf>>`).
+
+### Removed (breaking, on macOS)
+
+- `summoner_sys::dyld` (and `dyld::images`) is no longer public: it is macOS's body of the loaded-image list; read
+  the list through `images::try_loaded`.
 
 ### Fixed
 
@@ -37,8 +41,8 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   second signal with one log, as documented. The handler's buffers moved off the alternate signal stack into one
   static, and arming the handler gives the arming thread an alternate stack sized for two kernel signal frames and the
   handler (at least 64 KiB): on a CPU with AMX, one frame is about 12 KiB and std's stack holds only one. Other
-  threads keep std's stack, so a nested fault there can still end in the kernel's SIGSEGV (the one log is still
-  written); arming every thread is future work.
+  threads keep std's stack, so a nested fault there can still end in the kernel's SIGSEGV (the one log is usually
+  still written); arming every thread is future work.
 - `summoner-sys`'s quickstart accepts the typed `Unsupported` that `qos::current()` returns on Linux.
 - The build-time dev plugin roots (`SUMMONER_DEV_PLUGIN_ROOTS`) accept Windows paths: entries are separated by the
   target's own path-list separator, so a drive letter is no longer read as two entries.

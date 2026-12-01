@@ -20,7 +20,7 @@ handles and plain values.
 | `exit_watch` | `ExitWatch`: a process's exit from the kernel (macOS kqueue `EVFILT_PROC` / `NOTE_EXIT`, Linux pidfd), registered once, so a reused pid is never mistaken for it; the host program's orphan watch |
 | `crash` | the fatal-signal handler: a crash log, and a breadcrumb naming the plugin call in flight (`set_breadcrumb`) |
 | `bundle` | the development fence (no `unsafe`): `Bundle::check` admits only bundles under the build's `SUMMONER_DEV_PLUGIN_ROOTS`, before anything of the bundle is opened and again after it is loaded |
-| `images` / `dyld` | the loaded-image list the post-load check reads (dyld on macOS, `dl_iterate_phdr` on Linux), and its system-image rule |
+| `images` | the loaded-image list the post-load check reads (dyld on macOS; on Linux the loader's list checked against `/proc/self/maps`, the bundle's executable matched by file identity), and its system-image rule |
 | `vst3` (feature `vst3`) | the VST3 host shim over the pinned SDK (fetched at build time, never copied in): `Module`, `Instance`, `Processor`; modules load through a per-platform loader (CFBundle on macOS, `dlopen` of the bundle's x86-64 `.so` on Linux) |
 | `au` (feature `au`) | Audio Unit v2 hosting through AudioToolbox (macOS), for bundles registered in this process only |
 | `editor` (feature `editor`) | the plugin editor windows (macOS), in a dylib of their own loaded on first use; Linux answers `Unsupported` |
@@ -104,7 +104,8 @@ cargo run -p summoner-sys --example summoner_sys_quickstart
 
 macOS (Apple silicon) and Linux (x86-64). On Linux this crate loads VST3 bundles (the bundle's
 `Contents/x86_64-linux/<name>.so`), watches process exits through a pidfd, writes crash records and lists the loaded
-images with `dl_iterate_phdr`. Linux has no editor windows and no thread QoS class: both answer `Unsupported`, never a
+images from the loader (`dl_iterate_phdr`) checked against `/proc/self/maps`, matching the bundle's executable by
+its file identity without following links. Linux has no editor windows and no thread QoS class: both answer `Unsupported`, never a
 made-up value. Audio Units are macOS-only (AudioToolbox). Other Linux architectures are refused at build time. This crate's tests
 run on Linux in CI without lab plugins, so loading a real plugin on Linux is not yet covered by CI. Windows is in
 progress. The quick start runs on macOS and Linux.

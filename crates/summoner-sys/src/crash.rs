@@ -30,8 +30,8 @@
 //! std's stack holds one kernel signal frame, and on a CPU with a large extended register state (AMX: about 12 KiB a
 //! frame) a nested fault's second frame overflows it. Arming the handler therefore gives the arming thread a stack
 //! sized for two frames and the handler (`crash/linux.rs`, at least 64 KiB). Other threads keep std's: there a nested
-//! fault can still end in the kernel's SIGSEGV instead of the second signal (the one log is written either way, as a
-//! single fault fits); arming every thread is future work. A thread a
+//! fault can still end in the kernel's SIGSEGV instead of the second signal (the one log is usually still written, as
+//! a single fault fits, but that is not proven on every CPU); arming every thread is future work. A thread a
 //! plugin creates itself (`pthread_create`) has no alternate stack: a stack overflow on it faults again inside the
 //! handler and the kernel ends the process without a log. A fix (a `sigaltstack` per foreign thread, installed by a
 //! `pthread_create` interposer or at the thread's first call into the host) is future work, if a real plugin shows it.

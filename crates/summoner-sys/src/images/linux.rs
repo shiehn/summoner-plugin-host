@@ -299,10 +299,78 @@ fn identity(path: &Path) -> io::Result<(u32, u32, u64)> {
     Ok((libc::major(dev), libc::minor(dev), metadata.ino()))
 }
 
+/// `path` split into a directory resolved as the kernel would report it and the remainder below it. Under the dev
+/// fence, the fence's canonical form (its ancestors are outside what the bundle gate checks, and may be links, as a
+/// `/home` that is `/var/home`) and the lexical rest, which the gate proved free of links; elsewhere `/` and the whole
+/// path (a release bundle's path, which the release gate has already resolved). Nothing below the fence is resolved
+/// here, so a bundle swapped for a link after the gate is never followed.
+fn split_at_fence(path: &Path) -> (PathBuf, PathBuf) {
+    if let Some(fence) = crate::bundle::dev_fence()
+        && let Ok(rest) = path.strip_prefix(fence)
+        && let Ok(base) = fs::canonicalize(fence)
+    {
+        return (base, rest.to_path_buf());
+    }
+    (
+        PathBuf::from("/"),
+        path.strip_prefix("/").unwrap_or(path).to_path_buf(),
+    )
+}
+
+/// The identity of the regular file at `path`, reached from [`split_at_fence`]'s base one component at a time without
+/// following a link: a link anywhere below the base (a swapped bundle, a linked executable) is an error, never
+/// followed. The mutation check (never in a normal build): links are followed, as `fs::metadata` does;
+/// `a_bundle_swapped_for_a_link_after_the_gate_is_a_stop` must fail.
+fn identity_without_links(path: &Path) -> io::Result<(u32, u32, u64)> {
+    if cfg!(mutant_images_follow_bundle) {
+        return identity(path);
+    }
+    let (base, rest) = split_at_fence(path);
+    let mut dir = File::open(&base)?;
+    let mut parts = rest.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(part) = part else {
+            return Err(invalid(format!("not a plain path: {}", path.display())));
+        };
+        let name = CString::new(part.as_bytes()).map_err(|_| invalid("NUL in a bundle path"))?;
+        // SAFETY: dir is owned and open, and name is a live NUL-terminated single component. O_PATH reads no
+        // contents; O_NOFOLLOW opens a link itself, never its target.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the successful open transferred ownership of this new descriptor.
+        let child = unsafe { File::from_raw_fd(fd) };
+        let metadata = child.metadata()?;
+        if parts.peek().is_none() {
+            if !metadata.is_file() {
+                return Err(invalid(format!("not a regular file: {}", path.display())));
+            }
+            let dev = metadata.dev();
+            return Ok((libc::major(dev), libc::minor(dev), metadata.ino()));
+        }
+        if !metadata.is_dir() {
+            return Err(invalid(format!(
+                "a link or a file inside the bundle path: {}",
+                path.display()
+            )));
+        }
+        dir = child;
+    }
+    Err(invalid("an empty bundle path"))
+}
+
 /// Whether the bundle's executable (`Contents/x86_64-linux/<name>.so`) is among `images`, by the file's identity
-/// (device and inode), never by its path's text: the kernel reports a mapping's canonical path, which differs from
-/// the bundle's path when an ancestor or the executable itself is a symbolic link. The mutation check (never in a
-/// normal build): any list holds it; `the_bundle_executable_is_found_by_identity_not_by_path` must fail.
+/// (device and inode), never by its path's text (the kernel reports a mapping's canonical path, which differs from
+/// the bundle's when an ancestor of the fence is a link). The identity is taken without following any link below the
+/// fence, so a bundle or executable swapped for a link is not found. The mutation check (never in a normal build):
+/// any list holds it; `the_bundle_executable_is_found_by_identity_not_by_path` must fail.
 pub(crate) fn bundle_executable(bundle: &Path, images: &[Image]) -> bool {
     if cfg!(mutant_images_any_executable) {
         return true;
@@ -313,16 +381,26 @@ pub(crate) fn bundle_executable(bundle: &Path, images: &[Image]) -> bool {
     let executable = bundle
         .join("Contents/x86_64-linux")
         .join(format!("{stem}.so"));
-    let Ok(expected) = identity(&executable) else {
+    let Ok(expected) = identity_without_links(&executable) else {
         return false;
     };
     images.iter().any(|image| image.backing == Some(expected))
 }
 
-/// `path` as image paths are reported, for comparing them: the kernel reports canonical paths, so `path`'s canonical
-/// form (`path` itself when it cannot be resolved).
-pub(crate) fn as_reported(bundle: &Path) -> PathBuf {
-    fs::canonicalize(bundle).unwrap_or_else(|_| bundle.to_path_buf())
+/// `path` as image paths are reported, for comparing them: the kernel reports canonical paths, so the fence's
+/// canonical form joined with the gate-checked rest ([`split_at_fence`]). Nothing below the fence is resolved: a
+/// bundle swapped for a link after the gate keeps its own path here, so what the link points at is never "inside".
+/// The mutation check (never in a normal build) resolves the whole path; the swap test must fail.
+pub(crate) fn as_reported(path: &Path) -> PathBuf {
+    if cfg!(mutant_images_follow_bundle) {
+        return fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    }
+    let (base, rest) = split_at_fence(path);
+    if rest.as_os_str().is_empty() {
+        base
+    } else {
+        base.join(rest)
+    }
 }
 
 pub(crate) fn recorder_paths() -> Vec<String> {
@@ -339,7 +417,8 @@ mod tests {
             .join(format!("images-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        dir
+        // A plain path: the bundle walk refuses `..`.
+        dir.canonicalize().unwrap()
     }
 
     #[test]
@@ -454,9 +533,8 @@ mod tests {
         let bundle = dir.join("Gain.vst3");
         let so = bundle.join("Contents/x86_64-linux");
         fs::create_dir_all(&so).unwrap();
-        fs::write(so.join("Gain.so.1"), b"x").unwrap();
-        std::os::unix::fs::symlink("Gain.so.1", so.join("Gain.so")).unwrap();
-        let id = identity(&so.join("Gain.so.1")).unwrap();
+        fs::write(so.join("Gain.so"), b"x").unwrap();
+        let id = identity(&so.join("Gain.so")).unwrap();
         let other = identity(&dir).unwrap();
         let named = |path: &str, backing| Image {
             path: path.into(),
@@ -464,14 +542,20 @@ mod tests {
         };
         assert!(bundle_executable(
             &bundle,
-            &[named("/elsewhere/canonical/Gain.so.1", Some(id))]
+            &[named("/elsewhere/canonical/Gain.so", Some(id))]
         ));
         assert!(!bundle_executable(
             &bundle,
             &[named(so.join("Gain.so").to_str().unwrap(), Some(other))]
         ));
         assert!(!bundle_executable(&bundle, &[]));
-        assert_eq!(as_reported(&bundle), fs::canonicalize(&bundle).unwrap());
+        // A linked executable is never followed: not found, even with its target's identity loaded.
+        fs::rename(so.join("Gain.so"), so.join("Gain.so.1")).unwrap();
+        std::os::unix::fs::symlink("Gain.so.1", so.join("Gain.so")).unwrap();
+        assert!(!bundle_executable(
+            &bundle,
+            &[named("/elsewhere/canonical/Gain.so.1", Some(id))]
+        ));
         let _ = fs::remove_dir_all(&dir);
     }
 }
