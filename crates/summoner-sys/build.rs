@@ -51,7 +51,11 @@ fn main() {
 /// `option_env!`, so the crate never sees an unchecked string); unset, nothing is emitted and there are no dev roots.
 fn fence() -> Option<String> {
     println!("cargo:rerun-if-env-changed={}", dev_roots::VAR);
-    let fence = dev_roots::dev_roots(std::env::var_os(dev_roots::VAR).as_deref())
+    // The target's path family, not the build host's: a Windows host checking a macOS target takes a Unix path.
+    let family = dev_roots::Family::of_target_family(
+        &std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default(),
+    );
+    let fence = dev_roots::dev_roots_for(std::env::var_os(dev_roots::VAR).as_deref(), family)
         .unwrap_or_else(|e| panic!("refused: {e}"));
     if let Some(f) = &fence {
         println!("cargo:rustc-env=SUMMONER_DEV_FENCE={f}");
