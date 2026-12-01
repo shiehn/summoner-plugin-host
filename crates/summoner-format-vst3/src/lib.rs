@@ -121,9 +121,9 @@ struct Inner {
     /// state set, which may report a change the processor applies only when re-activated). A kLatencyChanged at this
     /// latency needs no cycle.
     active_latency: AtomicU32,
-    /// A `kLatencyChanged` that arrived before the latency moved, still watched ([`restart_watch`]; message thread).
+    /// A `kLatencyChanged` that arrived before the latency moved, still watched (`restart_watch`; message thread).
     watch: Mutex<restart_watch::LatencyWatch>,
-    /// Restart flags taken out at the end of the host's own cycle ([`settle_after_cycle`]) that the next poll still acts
+    /// Restart flags taken out at the end of the host's own cycle (`settle_after_cycle`) that the next poll still acts
     /// on (every flag but the cycle's own `kLatencyChanged`).
     held_restart: AtomicI32,
     name: String,
@@ -164,7 +164,7 @@ fn begin_cycle(i: &Inner, inst: &Instance) -> CycleStart {
     }
 }
 
-/// The end of the host's own cycle, with the active latency just read ([`cycle_flags`] decides): the flags raised
+/// The end of the host's own cycle, with the active latency just read (`cycle_flags` decides): the flags raised
 /// before and inside the cycle that the next poll still acts on are held for it, and the watch ends when the cycle
 /// moved the active latency (the move it waited for is applied). Message thread, under the instance lock.
 fn settle_after_cycle(i: &Inner, inst: &Instance, start: CycleStart) {
@@ -519,11 +519,11 @@ impl Plugin for Vst3Plugin {
     ///   again after that, in [`Dsp::reactivate`].
     /// - `kLatencyChanged` alone: re-activated likewise once its latency differs from the active processor's (read at
     ///   its prepare or last re-activation). Raised while the latency is still the active one (a controller that
-    ///   announces before its processor moves), it is watched ([`restart_watch`]): [`Notice::Awaiting`] until the
+    ///   announces before its processor moves), it is watched (`restart_watch`): [`Notice::Awaiting`] until the
     ///   latency moves, then the re-activation, or [`Notice::Unapplied`] once after [`summoner_proc::RESTART_WATCH`].
     ///   One raised inside the host's own prepare or re-activation (a plugin announcing from its own `setActive`) is
     ///   answered by the latency read at that cycle's end, and is dropped there; one raised before a cycle is kept
-    ///   unless that cycle moved the latency ([`cycle_flags`]).
+    ///   unless that cycle moved the latency (`cycle_flags`).
     /// - `kParamValuesChanged`: nothing (no cached value here needs a refresh, and nothing in the bridge reads one).
     fn poll(&self) -> Notice {
         let inst = self.0.inst.lock().unwrap();
