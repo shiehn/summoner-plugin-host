@@ -32,14 +32,16 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   by its absolute path (`LoadLibraryExW`, then `GetPluginFactory`), refuses a single-file `.vst3` or a reparse point,
   and keeps a module mapped once opened (pinned, as `RTLD_NODELETE` does on Linux; a test opens and closes one);
   `summoner_sys::vst3::check_executable` checks, without loading it, that the file is an x86-64 DLL in the 64-bit PE
-  format (an API for the Windows probe, not yet wired into a load); the plugin editor answers a typed `Unsupported` on
+  format (the Windows probe calls it before its load); the plugin editor answers a typed `Unsupported` on
   Windows. `summoner-format-vst3` builds and its tests pass. CI on Windows proves that these crates
   compile, lint clean and pass their unit tests; loading a real plugin, the editor, a plugin sandbox and audio devices
   on Windows are not yet covered by CI.
 - Windows (x86-64): `summoner-scan` builds and its tests pass: the scan group is the child's job object (its member
-  processes are the job's list, its output is polled through its pipe), where unix uses a process group.
+  processes are the job's list, its output is polled through its pipe), where unix uses a process group. Escapees are
+  not observable on Windows (a process started outside the job on a member's behalf is not seen), so the report's list
+  is empty there; the bound-socket tests (and their mutants) run on unix only.
   `summoner-probe` builds and its tests pass: on Windows its architecture check is `vst3::check_executable` (an x86-64
-  DLL in the 64-bit PE format) and Audio Units answer a typed `Unsupported`. CI on Windows compiles, lints and unit
+  DLL in the 64-bit PE format) and Audio Units are refused (`Reason::NotFound`). CI on Windows compiles, lints and unit
   tests both; a real plugin scan on Windows is not yet covered by CI.
 - Summoner now pins an unreleased `runecraft-audio-core` main revision (for `runecraft-ipc`'s Windows job process list
   and pipe poll): a Summoner release needs a runecraft release first.

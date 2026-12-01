@@ -6,7 +6,7 @@ pub(crate) fn stderr_ready(src: &std::io::PipeReader, timeout_ms: i32) -> std::i
     runecraft_ipc::process::unix::poll_readable(src.as_fd(), timeout_ms)
 }
 
-/// The scan's process tree, walked every [`TREE_POLL`] while the leader runs: every descendant seen, by pid and start
+/// The scan's process tree, walked every [`crate::scan::TREE_POLL`] while the leader runs: every descendant seen, by pid and start
 /// time (so a reused pid is never taken for it).
 pub(crate) struct Tree {
     root: u32,

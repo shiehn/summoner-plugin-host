@@ -1,6 +1,10 @@
 //! The scan supervisor. One supervisor for both children; one probe at a time (`&mut self`); one
 //! process per bundle.
 //!
+//! The steps below name the unix calls. On Windows the scan's group is the leader's job object (see `group`): a group
+//! kill terminates the job, the leader's exit is waited on through its process handle, and the verdict records a kill
+//! as `Signal(9)` on every OS.
+//!
 //! **One scan** ([`ScanSupervisor::scan`]), in this order:
 //! 1. the dead-man's pedal marks the path `pending` ([`Pedal::pending`]) BEFORE the spawn; a refusal spawns nothing;
 //! 2. the spawn (`runecraft_ipc::process::spawn_group`): argv exactly `--scan --parent-pid <the host application's pid>
@@ -753,7 +757,8 @@ pub fn judge(
     match exit {
         ChildExit::Signaled(sig) => ScanEnd::Verdict(ScanResult::crashed_by(OsCode::Signal(sig))),
         // Our own kill after its exit was seen (the sweep is not its death): judged as the SIGKILL it was, so every
-        // verdict and record keeps its bytes.
+        // verdict and record keeps its bytes. On Windows (a job termination, no signal) `Signal(9)` likewise means
+        // "the supervisor's kill": the record's bytes are the same on every OS.
         ChildExit::Killed => ScanEnd::Verdict(ScanResult::crashed_by(OsCode::Signal(SIGKILL))),
         ChildExit::Exited(0) if scanned.is_some() => {
             ScanEnd::Verdict(ScanResult::from_scanned(scanned.cloned().expect("is_some")))
@@ -813,12 +818,15 @@ pub struct ScanReport {
     /// supervisor knows the path it sent).
     pub crash_log: Option<Captured>,
     /// The members of the scan's group other than the leader, alive (not zombies) when the leader's exit was seen,
-    /// just before the sweep killed them.
+    /// just before the sweep killed them. When the group's list cannot be read (Windows: the job's process list), 0,
+    /// and stderr says the count is unknown; the sweep kills the group either way.
     pub leftovers: u32,
     /// The group kill made after the leader's exit, before its reap (Err(Os(ESRCH)): nothing was left in the group).
     pub sweep: Option<Result<(), GroupKillError>>,
     /// Escapees: descendants seen while the leader ran that left the scan's group (`setsid`, `setpgid`)
-    /// and were still alive after the sweep and the reap. Stray processes on the user's machine: logged loudly,
+    /// and were still alive after the sweep and the reap. On Windows always empty, meaning "not observable", not "none":
+    /// a process can be started outside the job (a parent chosen by `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`, or a
+    /// broker such as COM, WMI or the Task Scheduler) without the job seeing it. Stray processes on the user's machine: logged loudly,
     /// counted, and NOT killed (they are outside the group; the supervisor signals only the group). A descendant that
     /// leaves and outlives its parent between two walks ([`TREE_POLL`]) is not seen.
     pub escapees: Vec<u32>,
@@ -2173,8 +2181,10 @@ mod tests {
         drop(w);
     }
 
-    /// The tests over a bound channel whose child end is a plain socket: unix only (on Windows a channel binds only to
-    /// a spawned child, which the peer check verifies; these run there with the harness's child).
+    /// The tests over a bound channel whose child end is a plain socket: unix only. On Windows a channel binds only to a
+    /// spawned child, which the peer check verifies, and no Windows twin of these tests exists yet: their mutants
+    /// (`mutant_scan_blob_budget_off`, `mutant_scan_reader_unbounded`, `mutant_scan_no_offer`,
+    /// `mutant_half_frame_struck`) are caught on unix only.
     #[cfg(unix)]
     mod over_a_socket {
         use super::*;

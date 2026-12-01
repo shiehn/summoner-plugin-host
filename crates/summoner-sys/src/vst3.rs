@@ -282,7 +282,7 @@ pub enum Error {
 
 /// Checks a bundle's executable without loading it: on Linux `Contents/x86_64-linux/<name>.so` must be a little-endian
 /// x86-64 ELF shared object (the Linux probe calls it before its load); on Windows `Contents\x86_64-win\<name>.vst3`
-/// must be an x86-64 DLL in the 64-bit PE format (an API for the Windows probe, not yet wired into a load). On macOS a typed `Unsupported` (the probe checks a bundle's Mach-O slices
+/// must be an x86-64 DLL in the 64-bit PE format (the Windows probe calls it before its load). On macOS a typed `Unsupported` (the probe checks a bundle's Mach-O slices
 /// itself). The bundle has passed the bundle gate.
 pub fn check_executable(bundle: &crate::bundle::Bundle) -> std::io::Result<()> {
     platform::check_executable(bundle)

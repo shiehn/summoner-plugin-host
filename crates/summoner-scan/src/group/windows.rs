@@ -1,6 +1,8 @@
-//! Windows: the scan's group is the leader's job. No process leaves it (the job allows no breakaway: a process of
-//! the job that asks for `CREATE_BREAKAWAY_FROM_JOB` is refused), so every descendant of the leader is in it and
-//! there is no escapee to look for; the job's process list is the group.
+//! Windows: the scan's group is the leader's job; the job's process list is the group. A member cannot break away
+//! (the job allows no breakaway: `CREATE_BREAKAWAY_FROM_JOB` is refused), but a process started outside the job on a
+//! member's behalf is not in it and is not seen: a child given another parent through
+//! `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`, or one a broker starts (COM, WMI, the Task Scheduler). So escapees are not
+//! observable here, and the list stays empty: "not observable", not "none".
 use runecraft_ipc::process::GroupLeader;
 use std::os::windows::io::AsHandle;
 
@@ -19,10 +21,10 @@ impl Tree {
         Tree
     }
 
-    /// Nothing to walk: a descendant cannot leave the job.
+    /// Nothing to walk: the job holds the members it can see.
     pub(crate) fn walk(&mut self) {}
 
-    /// None: a descendant cannot leave the job.
+    /// Empty: escapees are not observable on Windows (see the module docs).
     pub(crate) fn escapees(&self, _pgid: u32) -> Vec<u32> {
         Vec::new()
     }
@@ -35,7 +37,7 @@ pub(crate) fn leftovers(leader: &GroupLeader) -> u32 {
         Ok(pids) => pids.into_iter().filter(|p| *p != leader.pid()).count() as u32,
         Err(e) => {
             runecraft_rt::safe_eprintln!(
-                "[summoner-scan] the scan job's process list: {e}; leftovers not counted"
+                "[summoner-scan] the scan job's process list: {e}; leftovers unknown (counted as 0)"
             );
             0
         }
