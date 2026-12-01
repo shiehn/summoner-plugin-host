@@ -2,6 +2,28 @@
 
 Summoner is pre-1.0: a minor release may change the public API. Each such change is listed here.
 
+## Unreleased
+
+### Fixed
+
+- Windows: VST3 class IDs cross the SDK boundary in their canonical byte order. The SDK keeps a class ID in COM
+  field order on Windows (Data1, Data2 and Data3 little-endian), so the factory's class IDs are converted on the
+  way out and a class ID is converted back before `createInstance`. macOS and Linux are unchanged (the identity),
+  and stored class IDs keep their bytes.
+- Linux: a fatal signal raised inside the crash handler now dies of that second signal with one log, as documented.
+  The handler's buffers moved off the 8 KiB alternate signal stack into one static, so a nested fault no longer
+  overflows it.
+- `summoner-sys`'s quickstart accepts the typed `Unsupported` that `qos::current()` returns on Linux.
+- The build-time dev plugin roots (`SUMMONER_DEV_PLUGIN_ROOTS`) accept Windows paths: entries are separated by the
+  target's own path-list separator, so a drive letter is no longer read as two entries.
+
+### Tests and CI
+
+- The host's macOS-only tests are gated to macOS, and their Linux answers are pinned for when the host builds there.
+  The realtime arena's unwired mode is tested below the memlock limit in a child process.
+- The lab's two-entry AU fixture is described by its codes alone, and every code position of an entry pick is
+  probed. Unix class-ID identity is pinned at the Rust ABI.
+
 ## 0.4.1
 
 ### Fixed
