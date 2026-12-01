@@ -397,6 +397,24 @@ pub(super) fn plain_or_absent(file: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The calling thread's stack guarantee raised to [`STACK_GUARANTEE`] (std's own threads have a smaller one); returns
+/// the guarantee in force afterwards, in bytes.
+pub(super) fn arm_this_thread() -> usize {
+    let current = || {
+        let mut now = 0u32;
+        // SAFETY: a live in/out parameter; with 0 in, the call only reports the calling thread's guarantee.
+        unsafe { SetThreadStackGuarantee(&mut now) };
+        now as usize
+    };
+    if cfg!(mutant_crash_thread_unarmed) || current() >= STACK_GUARANTEE as usize {
+        return current();
+    }
+    let mut guarantee = STACK_GUARANTEE;
+    // SAFETY: a live in/out parameter; the guarantee applies to the calling thread.
+    unsafe { SetThreadStackGuarantee(&mut guarantee) };
+    current()
+}
+
 /// Install the filter: hold the crash folder and standard error, give this thread a stack guarantee, make the
 /// backtrace call once (it may initialise lazily), then set the filter. Called once, at start.
 pub(super) fn arm() {

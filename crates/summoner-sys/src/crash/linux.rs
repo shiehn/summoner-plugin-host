@@ -5,7 +5,10 @@
 //! signal frame carries that state (XSAVE): about 3.4 KiB with AVX-512, about 12 KiB with AMX tiles. A fault inside
 //! the handler pushes a second frame on the same stack, so two frames and the handler outgrow std's stack on an AMX
 //! CPU, and the kernel would end the process without the documented death by the second signal. [`ensure`] gives the
-//! thread that arms the handler a stack sized for two frames; other threads keep std's.
+//! calling thread a stack sized for two frames (the thread that arms the handler, and every thread that calls
+//! `arm_this_thread`); the stack is unmapped when that thread ends.
+
+use std::cell::RefCell;
 
 /// The least the handler's alternate stack holds.
 const FLOOR_BYTES: usize = 64 * 1024;
@@ -26,25 +29,90 @@ fn page_bytes() -> usize {
     usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
 }
 
+/// The calling thread's alternate signal stack as the kernel has it now, `None` when it has none.
+fn current() -> Option<libc::stack_t> {
+    // SAFETY: an all-zero stack_t is plain data, filled in by the query.
+    let mut st: libc::stack_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a query only (null new stack); `st` is a live out-parameter.
+    let ok = unsafe { libc::sigaltstack(std::ptr::null(), &mut st) } == 0;
+    (ok && st.ss_flags & libc::SS_DISABLE == 0).then_some(st)
+}
+
+/// The calling thread's alternate signal stack size in bytes (0: none).
+pub(super) fn current_bytes() -> usize {
+    current().map_or(0, |st| st.ss_size)
+}
+
+/// A stack this module mapped and installed on this thread. When the thread ends it is disabled (only while it is
+/// still the thread's alternate stack and not in use) and only then unmapped; a stack std or anything else installed
+/// in its place is left alone, and ours, no longer installed, is unmapped.
+struct Installed {
+    base: *mut libc::c_void,
+    len: usize,
+    sp: *mut libc::c_void,
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        // SAFETY: an all-zero stack_t is plain data, filled in by the query.
+        let mut now: libc::stack_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a query only; `now` is a live out-parameter.
+        if unsafe { libc::sigaltstack(std::ptr::null(), &mut now) } != 0 {
+            return; // cannot tell whether it is in use: keep it mapped
+        }
+        if now.ss_flags & libc::SS_DISABLE == 0 && now.ss_sp == self.sp {
+            if now.ss_flags & libc::SS_ONSTACK != 0 {
+                return; // running on it (inside a handler): keep it
+            }
+            let off = libc::stack_t {
+                ss_sp: std::ptr::null_mut(),
+                ss_flags: libc::SS_DISABLE,
+                ss_size: 0,
+            };
+            // SAFETY: disables this thread's alternate stack; no pointer is read.
+            if unsafe { libc::sigaltstack(&off, std::ptr::null_mut()) } != 0 {
+                return; // still installed: keep it mapped
+            }
+        }
+        // The mutation check (never in a normal build): the stack is never unmapped;
+        // `a_spawned_thread_that_arms_gets_the_sized_stack_and_it_is_unmapped_at_exit` must fail.
+        if cfg!(mutant_crash_stack_leaked) {
+            return;
+        }
+        // SAFETY: the mapping `ensure` made, no longer this thread's alternate stack (disabled above, or replaced).
+        unsafe { libc::munmap(self.base, self.len) };
+        #[cfg(test)]
+        UNMAPPED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(self.sp as usize);
+    }
+}
+
+thread_local! {
+    static INSTALLED: RefCell<Option<Installed>> = const { RefCell::new(None) };
+}
+
+/// Tests only: the stacks unmapped at a thread's end, by their stack pointer.
+#[cfg(test)]
+static UNMAPPED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
 /// Gives the calling thread an alternate signal stack of [`alt_stack_bytes`], above a guard page, unless it already
 /// has one at least that large (so arming again, or on a thread that already has one, maps nothing). The region is
-/// never unmapped: it lives as long as the thread may take a signal. Best effort: if the mapping or the switch is
-/// refused, the thread keeps the stack it had, as before.
+/// unmapped when the thread ends ([`Installed`]). Best effort: if the mapping or the switch is refused, the thread
+/// keeps the stack it had, as before. Returns the thread's alternate stack size afterwards (0: none).
 ///
 /// The mutation `--cfg mutant_crash_std_alt_stack` (never in a normal build) keeps std's stack:
 /// `arming_gives_this_thread_the_handlers_alternate_stack` must fail.
-pub(super) fn ensure() {
+pub(super) fn ensure() -> usize {
     if cfg!(mutant_crash_std_alt_stack) {
-        return;
+        return current_bytes();
     }
     let page = page_bytes();
     let bytes = alt_stack_bytes(page);
-    // SAFETY: an all-zero stack_t is plain data, filled in by the query.
-    let mut current: libc::stack_t = unsafe { std::mem::zeroed() };
-    // SAFETY: a query only (null new stack); `current` is a live out-parameter.
-    let queried = unsafe { libc::sigaltstack(std::ptr::null(), &mut current) } == 0;
-    if queried && current.ss_flags & libc::SS_DISABLE == 0 && current.ss_size >= bytes {
-        return;
+    let now = current_bytes();
+    if now >= bytes {
+        return now;
     }
     let len = bytes + page;
     // SAFETY: a fresh private anonymous mapping: no address hint, no file.
@@ -59,7 +127,7 @@ pub(super) fn ensure() {
         )
     };
     if base == libc::MAP_FAILED {
-        return;
+        return current_bytes();
     }
     // SAFETY: the lowest page of the mapping made above, which nothing else uses: an overflow of the stack faults on
     // it instead of writing below the mapping.
@@ -70,12 +138,22 @@ pub(super) fn ensure() {
         ss_flags: 0,
         ss_size: bytes,
     };
-    // SAFETY: `stack` describes the writable part of the mapping above, which is never unmapped once installed; the
-    // previous stack is not needed (null old-stack pointer).
+    // SAFETY: `stack` describes the writable part of the mapping above, which stays mapped while it is installed
+    // (`Installed` unmaps it only once it is no longer the thread's stack); the previous stack is not needed.
     if !guarded || unsafe { libc::sigaltstack(&stack, std::ptr::null_mut()) } != 0 {
         // SAFETY: the mapping made above, not installed, so nothing refers to it.
         unsafe { libc::munmap(base, len) };
+        return current_bytes();
     }
+    let installed = Installed {
+        base,
+        len,
+        sp: stack.ss_sp,
+    };
+    // A stack this thread had from us before (smaller) is replaced, and unmapped by its guard's drop. During the
+    // thread's teardown the slot may be gone: the stack then stays mapped (the thread is ending).
+    let _ = INSTALLED.try_with(|slot| slot.replace(Some(installed)));
+    current_bytes()
 }
 
 #[cfg(test)]
@@ -112,5 +190,35 @@ mod tests {
         );
         super::super::install_to_stderr();
         assert_eq!(size(), first, "arming again keeps the same stack");
+    }
+
+    /// A thread that calls `arm_this_thread` gets the handler's stack, keeps it when it arms again, and loses it (the
+    /// mapping unmapped) when it ends. `--cfg mutant_crash_thread_unarmed` and `--cfg mutant_crash_stack_leaked` must
+    /// each fail this.
+    #[test]
+    fn a_spawned_thread_that_arms_gets_the_sized_stack_and_it_is_unmapped_at_exit() {
+        let wanted = alt_stack_bytes(page_bytes());
+        let (bytes, again, sp) = std::thread::spawn(|| {
+            let bytes = super::super::arm_this_thread();
+            let sp = current().map_or(0, |st| st.ss_sp as usize);
+            let again = super::super::arm_this_thread();
+            assert_eq!(
+                current().map_or(0, |st| st.ss_sp as usize),
+                sp,
+                "arming again keeps the stack"
+            );
+            (bytes, again, sp)
+        })
+        .join()
+        .unwrap();
+        assert!(bytes >= wanted, "{bytes} bytes armed, {wanted} wanted");
+        assert_eq!(again, bytes);
+        let unmapped = UNMAPPED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            unmapped.contains(&sp),
+            "the thread's stack was unmapped at its end"
+        );
     }
 }

@@ -47,7 +47,7 @@ runecraft-ipc.workspace = true
 default = []
 # The lab build (the test-hooks build): the `<fake .../>` test double and the test flags
 # (--ignore-slot0, --mutant-reader-pongs, --lie-quarantined, --hang-at-hello). A release child is built without it.
-test-hooks = ["dep:summoner-testproc", "summoner-proc/test-hooks"]
+test-hooks = ["dep:summoner-testproc", "summoner-proc/test-hooks", "summoner-sys/lab-deaths"]
 # The release loading policy: summoner-sys's `release-loading`. OFF by default; never enabled in the lab outside
 # its own tests (whether a child loads real plugin folders is a separate, later decision).
 release-loading = ["summoner-sys/release-loading"]
@@ -70,4 +70,4 @@ required-features = ["test-hooks"]
 
 [lints.rust]
 # Mutants: RUSTFLAGS="--cfg mutant_<name>" must turn their named test red.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mutant_scan_wait_unbounded)","cfg(mutant_home_paths_blind)","cfg(mutant_probe_names_blind)","cfg(mutant_fresh_notices_omitted)","cfg(mutant_echo_spontaneous)", "cfg(mutant_corr_unchecked)", "cfg(mutant_log_set_unchecked)", "cfg(mutant_param_gen_before_apply)", "cfg(mutant_prepare_fresh_keeps_processor)", "cfg(mutant_io_rule)", "cfg(mutant_child_area_words_differ)", "cfg(mutant_diag_warns_any_refusal)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mutant_scan_wait_unbounded)","cfg(mutant_home_paths_blind)","cfg(mutant_probe_names_blind)","cfg(mutant_fresh_notices_omitted)","cfg(mutant_echo_spontaneous)", "cfg(mutant_corr_unchecked)", "cfg(mutant_log_set_unchecked)", "cfg(mutant_param_gen_before_apply)", "cfg(mutant_prepare_fresh_keeps_processor)", "cfg(mutant_io_rule)", "cfg(mutant_child_area_words_differ)", "cfg(mutant_diag_warns_any_refusal)", "cfg(mutant_chain_unarmed)"] }

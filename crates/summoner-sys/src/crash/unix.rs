@@ -10,8 +10,9 @@ mod alt_stack;
 
 use std::cell::UnsafeCell;
 
-/// Tests only: the handler raises SIGBUS after its header (a fault inside the handler).
-#[cfg(test)]
+/// Tests and the lab only ([`lab_nested_fault`]): the handler raises SIGBUS after its header (a fault inside the
+/// handler).
+#[cfg(any(test, feature = "lab-deaths"))]
 static FAULT_IN_HANDLER: AtomicBool = AtomicBool::new(false);
 /// Tests only: dying is `_exit(100 + signal)`, so the test sees the signal and macOS writes no crash report.
 #[cfg(test)]
@@ -163,7 +164,7 @@ extern "C" fn handler(sig: libc::c_int) {
             .bytes(b"\n");
         write_all(fd, diag.as_slice());
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "lab-deaths"))]
     if FAULT_IN_HANDLER.load(Ordering::Relaxed) {
         // SAFETY: raise(2) has no memory preconditions; SIGBUS is not blocked here, so it re-enters the handler.
         unsafe { libc::raise(libc::SIGBUS) };
@@ -220,9 +221,22 @@ fn prime() {
     }
 }
 
+pub(super) fn arm_this_thread() -> usize {
+    if cfg!(mutant_crash_thread_unarmed) {
+        return alt_stack::current_bytes();
+    }
+    alt_stack::ensure()
+}
+
+#[cfg(feature = "lab-deaths")]
+pub(super) fn lab_nested_fault() -> ! {
+    FAULT_IN_HANDLER.store(true, Ordering::Relaxed);
+    raise_segv()
+}
+
 pub(super) fn arm() {
     prime();
-    alt_stack::ensure();
+    let _ = alt_stack::ensure();
     for sig in SIGNALS {
         // SAFETY: an all-zero sigaction is a valid starting value (no flags, empty mask) that is filled in before use;
         // `handler` is an `extern "C" fn(c_int)`, the shape sa_sigaction takes without SA_SIGINFO.
@@ -334,6 +348,48 @@ mod tests {
                 libc::raise(libc::SIGSEGV);
                 libc::_exit(0);
             }
+        }
+        let mut st = 0;
+        // SAFETY: pid is this process's child; st is a live out-parameter.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut st, 0) }, pid);
+        let log = std::fs::read_to_string(dir.join(crash_log_name(pid as u32))).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(libc::WIFEXITED(st), "status {st}");
+        assert_eq!(
+            libc::WEXITSTATUS(st),
+            100 + libc::SIGBUS,
+            "died of the second signal"
+        );
+        assert_eq!(log.matches(CRASH_BANNER).count(), 1, "{log}");
+        assert!(log.contains("Signal: SIGSEGV (11)"), "{log}");
+    }
+
+    /// The nested fault of [`a_fault_inside_the_handler_dies_at_once_with_one_log`], on a thread the test spawns and
+    /// arms with [`arm_this_thread`] (as the host arms its chain threads): it too dies of the second signal with one
+    /// log. Linux only: there a spawned thread's own stack is std's, which one kernel signal frame can fill.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fault_inside_the_handler_on_an_armed_spawned_thread_dies_of_the_second_signal() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("crash-reentry-thread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: fork(2) in a test process; the child installs the handler, starts one thread that faults, and leaves
+        // by _exit (from die_of), never returning into the test harness.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            EXIT_INSTEAD.store(true, Ordering::Relaxed);
+            FAULT_IN_HANDLER.store(true, Ordering::Relaxed);
+            install(&dir).expect("install");
+            let faulting = std::thread::spawn(|| {
+                assert!(arm_this_thread() > 0, "the spawned thread is armed");
+                // SAFETY: as raise_segv; with EXIT_INSTEAD the handler leaves the process by _exit.
+                unsafe { libc::raise(libc::SIGSEGV) };
+            });
+            let _ = faulting.join();
+            // SAFETY: _exit(2) has no memory preconditions; reached only if the handler did not end the process.
+            unsafe { libc::_exit(0) };
         }
         let mut st = 0;
         // SAFETY: pid is this process's child; st is a live out-parameter.

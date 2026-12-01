@@ -231,6 +231,14 @@ fn parse_args(args: &[String]) -> Opts {
             #[cfg(feature = "test-hooks")]
             "--test-hold-after-return" => o.hold_after_return = true,
             #[cfg(feature = "test-hooks")]
+            "--test-alt-stack-log" => {
+                let _ = ALT_STACK_LOG.set(std::path::PathBuf::from(next()));
+            }
+            #[cfg(all(unix, feature = "test-hooks"))]
+            "--test-chain-nested-fault" => {
+                chain::TEST_CHAIN_NESTED_FAULT.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            #[cfg(feature = "test-hooks")]
             "--test-click" => {
                 o.click_ms = Some(
                     next()
@@ -283,6 +291,38 @@ fn parse_args(args: &[String]) -> Opts {
 /// `--parent-pid` or else the spawning parent. A kernel watch sees exit before reaping, and reparenting also
 /// proves the original parent is gone. The 250 ms slice re-checks reparenting. If registration fails, the
 /// same slice polls for the parent PID.
+/// Arms the calling host thread for the crash handler (`summoner_sys::crash::arm_this_thread`): a stack sized for a
+/// nested fault, so a fault inside the handler still dies of the second signal with one log. Every thread this program
+/// starts calls it first thing, before any plugin call; it allocates, so never on an audio callback. (The main thread
+/// is armed by `crash::install`.) The wedge mutation's pong thread (`--mutant-reader-pongs`, test-hooks only) is left
+/// unarmed: it is a test's stand-in, never in a release child.
+pub(crate) fn arm_thread() {
+    let bytes = summoner_sys::crash::arm_this_thread();
+    #[cfg(feature = "test-hooks")]
+    if let Some(path) = ALT_STACK_LOG.get() {
+        use std::io::Write;
+        let name = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{name} {bytes}");
+        }
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = bytes;
+}
+
+/// `--test-alt-stack-log <file>` (test-hooks): every host thread appends `<thread name> <alternate stack bytes>` when
+/// it arms, so a test can see which threads are armed and with what.
+#[cfg(feature = "test-hooks")]
+pub(crate) static ALT_STACK_LOG: std::sync::OnceLock<std::path::PathBuf> =
+    std::sync::OnceLock::new();
+
 fn watch_parent(given: Option<u32>) {
     let parent = given.unwrap_or_else(runecraft_ipc::process::parent_pid);
     if parent <= 1 {
@@ -295,6 +335,7 @@ fn watch_parent(given: Option<u32>) {
     std::thread::Builder::new()
         .name("hc-orphan".into())
         .spawn(move || {
+            arm_thread();
             let slice = Duration::from_millis(250);
             loop {
                 let exited = match &watch {
@@ -470,7 +511,10 @@ fn main() {
         let sh = sh.clone();
         std::thread::Builder::new()
             .name("hc-mach".into())
-            .spawn(move || mach::channel_thread(rx, sh))
+            .spawn(move || {
+                arm_thread();
+                mach::channel_thread(rx, sh)
+            })
             .expect("the mach channel thread");
     }
     let (op_tx, op_rx) = std::sync::mpsc::channel();
@@ -479,7 +523,10 @@ fn main() {
         let own = own.clone();
         std::thread::Builder::new()
             .name("hc-read".into())
-            .spawn(move || reader::reader_thread(sock, sh, op_tx, slot0, own))
+            .spawn(move || {
+                arm_thread();
+                reader::reader_thread(sock, sh, op_tx, slot0, own)
+            })
             .expect("the reader thread");
     }
     if sh.opts.mutant_pongs {

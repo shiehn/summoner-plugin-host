@@ -49,6 +49,7 @@ fn deadline(ms: u64) -> Arc<Mutex<(String, Instant)>> {
     std::thread::Builder::new()
         .name("hc-scan-deadline".into())
         .spawn(move || {
+            crate::arm_thread();
             let limit = Duration::from_millis(ms);
             loop {
                 std::thread::sleep(Duration::from_millis(50));

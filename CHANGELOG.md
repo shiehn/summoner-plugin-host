@@ -28,6 +28,10 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
 - `summoner_sys::crash::Fatal`, `crash::record_fatal` and `crash::fatal_on_escape`, on every platform (on unix
   `record_fatal` writes nothing and `fatal_on_escape` only runs its closure).
 - `summoner_sys::job` (Windows only, deliberately): `in_kill_on_close_job`, the host program's orphan rule there.
+- `summoner_sys::crash::arm_this_thread`: gives the calling thread the stack the crash handler needs (Linux: an
+  alternate signal stack sized for two kernel signal frames and the handler, unmapped when the thread ends; macOS:
+  std's stack already suffices; Windows: the thread's stack guarantee is raised). It allocates: call it first thing in
+  a thread, never on an audio callback. The host program calls it at the start of every thread it starts.
 
 ### Changed (breaking, on macOS)
 
@@ -45,12 +49,11 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   field order on Windows (Data1, Data2 and Data3 little-endian), so the factory's class IDs are converted on the
   way out and a class ID is converted back before `createInstance`. macOS and Linux are unchanged (the identity),
   and stored class IDs keep their bytes.
-- Linux: a fatal signal raised inside the crash handler, on the thread that armed the handler, now dies of that
-  second signal with one log, as documented. The handler's buffers moved off the alternate signal stack into one
-  static, and arming the handler gives the arming thread an alternate stack sized for two kernel signal frames and the
-  handler (at least 64 KiB): on a CPU with AMX, one frame is about 12 KiB and std's stack holds only one. Other
-  threads keep std's stack, so a nested fault there can still end in the kernel's SIGSEGV (the one log is usually
-  still written); arming every thread is future work.
+- Linux: a fatal signal raised inside the crash handler now dies of that second signal with one log, as documented,
+  on every thread the host program starts. The handler's buffers moved off the alternate signal stack into one
+  static, and each host thread gets an alternate stack sized for two kernel signal frames and the handler (at least
+  64 KiB; `crash::arm_this_thread`): on a CPU with AMX, one frame is about 12 KiB and std's stack holds only one. A
+  thread a plugin creates itself still has std's stack (or none).
 - `summoner-sys`'s quickstart accepts the typed `Unsupported` that `qos::current()` returns on Linux.
 - The build-time dev plugin roots (`SUMMONER_DEV_PLUGIN_ROOTS`) accept Windows paths: entries are separated by the
   target's own path-list separator, so a drive letter is no longer read as two entries.

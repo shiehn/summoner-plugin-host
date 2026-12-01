@@ -169,6 +169,21 @@ impl Child {
 
     /// [`Child::load`] with `slots` (descriptions).
     fn load_slots(&mut self, key: u64, id: impl Fn(u64) -> Option<u64>, slots: &[&str]) -> bool {
+        let _region = self.send_load(key, id, slots);
+        let f = self
+            .frame(
+                |f| f.header.kind == kind::CHAIN_LOADED && f.header.id == 0,
+                Duration::from_secs(10),
+            )
+            .expect("chain.loaded");
+        let r: codec::ChainLoaded = f.meta_as().unwrap();
+        assert_eq!(r.chain_key, key);
+        r.ok
+    }
+
+    /// Sends `chain.load` over a fresh region without waiting for `chain.loaded`; the region is returned so it lives
+    /// as long as the caller needs it.
+    fn send_load(&mut self, key: u64, id: impl Fn(u64) -> Option<u64>, slots: &[&str]) -> Region {
         let geo = Geometry {
             ch_in: 2,
             ..Geometry::stereo(64)
@@ -203,15 +218,7 @@ impl Child {
             o.insert("instanceId".into(), v.into());
         }
         self.send_fd(kind::CHAIN_LOAD, 100 + key, &m, &fd);
-        let f = self
-            .frame(
-                |f| f.header.kind == kind::CHAIN_LOADED && f.header.id == 0,
-                Duration::from_secs(10),
-            )
-            .expect("chain.loaded");
-        let r: codec::ChainLoaded = f.meta_as().unwrap();
-        assert_eq!(r.chain_key, key);
-        r.ok
+        region
     }
 
     fn exit(&self) -> runecraft_ipc::process::ChildExit {
@@ -716,4 +723,73 @@ fn hello_and_chain_prepared_report_the_wired_memory() {
         "{p:?} after {loaded:?}"
     );
     assert_eq!(p.unwired_bytes, Some(0), "{p:?}");
+}
+
+/// Every host thread arms the crash handler's stack, the chain thread included: with `--test-alt-stack-log`, each
+/// appends its name and its handler stack bytes as it arms. Linux only: there the stack is mapped per thread (macOS
+/// keeps std's 128 KiB). `--cfg mutant_chain_unarmed` must fail this.
+#[cfg(all(target_os = "linux", feature = "test-hooks"))]
+#[test]
+fn every_host_thread_is_armed_with_the_handlers_stack() {
+    let log = scratch("alt-stack-log").join("armed.txt");
+    let mut c = Child::up_with(
+        "alt-stack",
+        &["--test-alt-stack-log", log.to_str().unwrap()],
+        &[],
+    );
+    assert!(c.load(41, Some), "an empty chain loads");
+    let text = std::fs::read_to_string(&log).expect("the threads logged their arming");
+    let armed: Vec<(&str, usize)> = text
+        .lines()
+        .map(|line| {
+            let (name, bytes) = line.rsplit_once(' ').expect("<name> <bytes>");
+            (name, bytes.parse().expect("bytes"))
+        })
+        .collect();
+    for thread in ["hc-read", "hc-chain-41"] {
+        assert!(
+            armed.iter().any(|(name, _)| *name == thread),
+            "{thread} armed: {text}"
+        );
+    }
+    for (name, bytes) in &armed {
+        assert!(
+            *bytes >= 64 * 1024,
+            "{name} armed with {bytes} bytes: {text}"
+        );
+    }
+}
+
+/// A fault inside the handler on a chain thread (`--test-chain-nested-fault`: the chain thread, once armed, takes a
+/// SIGSEGV whose handler then raises SIGBUS while it logs) ends the child by the second signal, with one crash log.
+/// Linux only (a chain thread's own stack is std's there, which one kernel signal frame can fill).
+#[cfg(all(target_os = "linux", feature = "test-hooks"))]
+#[test]
+fn a_nested_fault_on_a_chain_thread_dies_of_the_second_signal_with_one_log() {
+    let logs = scratch("chain-nested-fault-logs");
+    let mut c = Child::up_with(
+        "chain-nested-fault",
+        &[
+            "--crash-log",
+            logs.to_str().unwrap(),
+            "--test-chain-nested-fault",
+        ],
+        &[],
+    );
+    let _region = c.send_load(42, Some, &[]);
+    const SIGBUS: i32 = 7; // x86-64 Linux
+    assert_eq!(
+        c.exit(),
+        runecraft_ipc::process::ChildExit::Signaled(SIGBUS),
+        "died of the second signal"
+    );
+    let log = std::fs::read_to_string(logs.join(summoner_proto::host_names::crash_log_name(c.pid)))
+        .expect("the crash log");
+    assert_eq!(
+        log.matches(summoner_proto::host_names::CRASH_BANNER)
+            .count(),
+        1,
+        "{log}"
+    );
+    assert!(log.contains("Signal: SIGSEGV (11)"), "{log}");
 }

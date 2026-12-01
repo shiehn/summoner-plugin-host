@@ -106,6 +106,7 @@ pub fn summoner_sys::bundle::pinned_root() -> core::option::Option<std::path::Pa
 pub fn summoner_sys::bundle::process_images_clean() -> core::result::Result<(), summoner_sys::images::ForeignImages>
 pub fn summoner_sys::bundle::shipped_build() -> bool
 pub fn summoner_sys::bundle::stops() -> u64
+pub fn summoner_sys::crash::arm_this_thread() -> usize
 pub fn summoner_sys::crash::clear_breadcrumb()
 pub fn summoner_sys::crash::fatal_on_escape<R>(f: impl core::ops::function::FnOnce() -> R) -> R
 pub fn summoner_sys::crash::install(log_dir: &std::path::Path) -> core::result::Result<(), summoner_sys::Error>

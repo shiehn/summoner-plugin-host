@@ -34,9 +34,10 @@
 //! Rust's std gives every thread *it* creates (and the main thread), so a stack overflow there is logged. On Linux,
 //! std's stack holds one kernel signal frame, and on a CPU with a large extended register state (AMX: about 12 KiB a
 //! frame) a nested fault's second frame overflows it. Arming the handler therefore gives the arming thread a stack
-//! sized for two frames and the handler (`crash/linux.rs`, at least 64 KiB). Other threads keep std's: there a nested
-//! fault can still end in the kernel's SIGSEGV instead of the second signal (the one log is usually still written, as
-//! a single fault fits, but that is not proven on every CPU); arming every thread is future work. A thread a
+//! sized for two frames and the handler (`crash/linux.rs`, at least 64 KiB), and every other thread the host starts
+//! calls [`arm_this_thread`] first thing, which gives it the same. A thread that never calls it keeps std's stack:
+//! there a nested fault can still end in the kernel's SIGSEGV instead of the second signal (the one log is usually
+//! still written, as a single fault fits, but that is not proven on every CPU). A thread a
 //! plugin creates itself (`pthread_create`) has no alternate stack: a stack overflow on it faults again inside the
 //! handler and the kernel ends the process without a log. A fix (a `sigaltstack` per foreign thread, installed by a
 //! `pthread_create` interposer or at the thread's first call into the host) is future work, if a real plugin shows it.
@@ -214,6 +215,21 @@ pub fn install_to_stderr() {
     os::arm();
 }
 
+/// Gives the calling thread the stack the crash handler needs, as [`install`] gives the thread that arms it. Linux: an
+/// alternate signal stack sized for two kernel signal frames and the handler (at least 64 KiB, above a guard page),
+/// unmapped when the thread ends. macOS: std's alternate stack already suffices; nothing is mapped. Windows: the
+/// thread's stack guarantee is raised to what the filter needs after an overflow. Returns the calling thread's handler
+/// stack afterwards, in bytes (the alternate stack, or the Windows guarantee; 0: none).
+///
+/// **It allocates** (an `mmap`, and a thread-local registration on first use): call it first thing in a thread, before
+/// any plugin call, and never on an audio callback. Calling it again on the same thread changes nothing.
+///
+/// The mutation `--cfg mutant_crash_thread_unarmed` (never in a normal build) arms nothing:
+/// `a_spawned_thread_that_arms_gets_the_sized_stack_and_it_is_unmapped_at_exit` must fail.
+pub fn arm_this_thread() -> usize {
+    os::arm_this_thread()
+}
+
 /// Why the process ends by its own hand, as [`record_fatal`]'s `Signal:` line names it: `abort (0)`, `panic (101)`
 /// (101: the exit code of a panic that escapes `main`). Non-exhaustive: a later cause can be added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +297,14 @@ pub fn lab_abort() -> ! {
     }
     record_fatal(Fatal::Abort, "lab death: abort");
     std::process::abort()
+}
+
+/// A lab death by a nested fatal signal (unix): SIGSEGV, whose handler then faults (SIGBUS) while it logs. The process
+/// must die of the second signal with one log. Never turned into a SIGKILL under [`quiet_deaths`]: it exists to test
+/// the handler on the calling thread's alternate stack.
+#[cfg(all(unix, feature = "lab-deaths"))]
+pub fn lab_nested_fault() -> ! {
+    os::lab_nested_fault()
 }
 
 /// A lab death by SIGSEGV ([`raise_segv`]), or a SIGKILL under [`quiet_deaths`].

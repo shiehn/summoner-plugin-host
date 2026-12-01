@@ -230,6 +230,11 @@ pub struct Chain {
 /// plugin's frames that go deeper are a known residual.
 pub const STACK_WIRE_BYTES: usize = 256 << 10;
 
+/// `--test-chain-nested-fault` (test-hooks): each chain thread, once armed, takes a nested fatal signal
+/// (`summoner_sys::crash::lab_nested_fault`): the process must die of the second signal with one log.
+#[cfg(all(unix, feature = "test-hooks"))]
+pub static TEST_CHAIN_NESTED_FAULT: AtomicBool = AtomicBool::new(false);
+
 /// `--stack-water` (test-hooks): each chain thread runs its loop under `stack_high_water` and records the depth.
 #[cfg(feature = "test-hooks")]
 pub static STACK_WATER: AtomicBool = AtomicBool::new(false);
@@ -485,6 +490,16 @@ const _: () = {
 };
 
 fn run(c: &Chain, mut s: Scratch) -> Vec<u64> {
+    // The crash handler's stack for this thread, before any plugin call (it allocates: never inside a block). The
+    // mutation check (never in a normal build) leaves the chain thread unarmed; reader_edges'
+    // `every_host_thread_is_armed_with_the_handlers_stack` must fail.
+    if !cfg!(mutant_chain_unarmed) {
+        crate::arm_thread();
+    }
+    #[cfg(all(unix, feature = "test-hooks"))]
+    if TEST_CHAIN_NESTED_FAULT.load(Ordering::Relaxed) {
+        summoner_sys::crash::lab_nested_fault();
+    }
     // Every thread-local the block path reads is touched here, before the loop, so dyld's
     // TLV allocation of this thread's block never happens inside a block.
     runecraft_rt::alloc_guard::prime_thread();

@@ -34,7 +34,9 @@
 //!   exactly): [`Bundle::check`] runs `Bundle::check_release` instead: plain and absolute, the format's
 //!   extension, symlinks followed with each hop checked before it is touched, the resolved path a directory; in a build
 //!   made with `SUMMONER_DEV_PLUGIN_ROOTS`, fenced lexically to the development fence and the development gate's walk of the inside. The
-//!   post-load check below is kept. Turning it on for real plugin folders is a separate, deliberate decision.
+//!   post-load check below is kept. On Linux that check finds the bundle's executable by its file identity without
+//!   following a link, so a `Contents/x86_64-linux/<name>.so` that is itself a symbolic link is a STOP: the executable
+//!   must be a regular file inside the bundle. Turning it on for real plugin folders is a separate, deliberate decision.
 //!
 //! No `unsafe` in this module: `std::fs::symlink_metadata` is the `lstat`; the image list is [`crate::images`].
 use std::path::{Path, PathBuf};
