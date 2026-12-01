@@ -23,4 +23,4 @@ path = "src/bin/summoner-vst3-probe.rs"
 
 [lints.rust]
 # Mutants: RUSTFLAGS="--cfg mutant_<name>" must turn their named test red.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mutant_param_automatable_always)", "cfg(mutant_param_set_any_id)", "cfg(mutant_bus_width)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mutant_param_automatable_always)", "cfg(mutant_param_set_any_id)", "cfg(mutant_bus_width)", "cfg(mutant_restart_watch_off)", "cfg(mutant_cycle_restart_kept)", "cfg(mutant_cycle_drops_earlier_restart)"] }

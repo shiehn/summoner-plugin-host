@@ -1051,3 +1051,337 @@ fn a_reactivation_is_run_counted_and_a_slow_one_is_a_stall() {
         );
     }
 }
+
+/// A hostile-VST3 chain (key `key`, stereo in, 64-frame blocks) under a child with `--log-dir <logs>` (its own home),
+/// running; returns the bridge, its events, the link and the log folder.
+fn restart_watch_chain(
+    name: &str,
+    key: u64,
+) -> (
+    summoner::supervisor::Bridge,
+    std::sync::mpsc::Receiver<Event>,
+    std::sync::Arc<summoner_rt::rt::ChainLink>,
+    std::path::PathBuf,
+) {
+    let bundle = lab_plugins::dir().join("vst3/summoner-lab-hostile.vst3");
+    assert!(bundle.is_dir(), "tools/build-plugins.sh");
+    let home = scratch(&format!("{name}-home"));
+    std::fs::create_dir_all(home.join("Library/Logs")).unwrap();
+    let logs = scratch(&format!("{name}-logs")).canonicalize().unwrap();
+    let mut cfg = Config::new(child_bin(), SR, crate::common::state_hasher());
+    for (k, v) in cfg.env.iter_mut() {
+        if k == "HOME" || k == "CFFIXED_USER_HOME" {
+            *v = home.clone().into();
+        }
+    }
+    // The host area at debug for `state.set` (the state's own record, the restart's time); plugin warnings are on.
+    cfg.env.retain(|(k, _)| k != "SUMMONER_LOG");
+    cfg.env
+        .push(("SUMMONER_LOG".into(), "host=debug,plugin=warn".into()));
+    cfg.args = vec!["--log-dir".into(), logs.clone().into()];
+    let (bridge, rx) = start(cfg);
+    let mut seen = Vec::new();
+    let xml = vst3_ref(&bundle, &hostile_cid(), "Summoner Lab Hostile");
+    let mut sp = spec(&[&xml]);
+    sp.geometry = Geometry {
+        ch_in: 2,
+        ..Geometry::stereo(64)
+    };
+    bridge
+        .send(Command::Load {
+            key,
+            spec: sp,
+            states: vec![],
+        })
+        .map_err(|_| "busy")
+        .unwrap();
+    let Event::ChainReady { link, .. } = wait_for(
+        &rx,
+        &mut seen,
+        |e| matches!(e, Event::ChainReady { key: k, .. } | Event::ChainDown { key: k, .. } if *k == key),
+    ) else {
+        panic!("the chain: {seen:?}")
+    };
+    assert_eq!(link.plugin_latency, 0);
+    (bridge, rx, link, logs)
+}
+
+/// The child's diagnostic records in `dir` (the `current` file), one JSON value per line.
+fn restart_watch_records(dir: &std::path::Path) -> Vec<serde_json::Value> {
+    let cur = std::fs::read_link(dir.join("current")).expect("a current link");
+    std::fs::read_to_string(dir.join(cur))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not JSON ({e}): {l}")))
+        .collect()
+}
+
+/// A latency restart that arrives BEFORE the plugin's latency moves is not lost. The hostile VST3's controller raises
+/// `restartComponent (kLatencyChanged)` at once on the state `RAISE_LATENCY` (the latency still the active one); the
+/// state `SET_LATENCY=4096` then moves the processor's latency and raises nothing. The order is the test's own (two
+/// states, one after the other's receipt), with no timing in it: the host's poll after the first state takes the
+/// restart while nothing has moved, and watches; the second state moves the latency, and the watch re-activates the
+/// slot (`slot.reactivated` at 4096). Nothing re-activates before the latency moved.
+///
+/// Mutation: `mutant_restart_watch_off` (summoner-format-vst3) takes the early restart as nothing, as before the watch:
+/// no `slot.reactivated` ever comes.
+#[test]
+fn a_latency_restart_raised_before_the_latency_moves_still_reactivates_the_slot() {
+    if lab_plugins::absent(
+        "a_latency_restart_raised_before_the_latency_moves_still_reactivates_the_slot",
+    ) {
+        return;
+    }
+    use crate::common::drive::{Bridged, Drive};
+    let key = 13;
+    let (bridge, rx, link, _logs) = restart_watch_chain("restart-early", key);
+    let mut eng = Drive::new(
+        noise(48_000 * 3),
+        vec![Bridged {
+            params: vec![1.0],
+            ..Bridged::fx(&link)
+        }],
+        64,
+    );
+    bridge
+        .send(Command::SetState {
+            key,
+            state: vst3_state(0, 1, b"RAISE_LATENCY"),
+        })
+        .map_err(|_| "busy")
+        .unwrap();
+    let mut events = Vec::new();
+    let mut moved_sent = false;
+    let mut reactivated: Option<(u32, bool)> = None;
+    let until = Instant::now() + Duration::from_secs(10);
+    while reactivated.is_none() {
+        assert!(
+            Instant::now() < until,
+            "no slot.reactivated within 10 s; the events: {events:#?}"
+        );
+        eng.block();
+        assert!(
+            null_harness::settle(&link, Duration::from_millis(600)),
+            "the chain never acked"
+        );
+        std::thread::sleep(Duration::from_micros(1333));
+        while let Ok(e) = rx.try_recv() {
+            match &e {
+                Event::StateApplied {
+                    generation: 1, ok, ..
+                } => {
+                    assert!(ok, "RAISE_LATENCY applied: {e:?}");
+                    // The restart is taken by the poll after that state's op, before the next op runs.
+                    bridge
+                        .send(Command::SetState {
+                            key,
+                            state: vst3_state(0, 2, b"SET_LATENCY=4096"),
+                        })
+                        .map_err(|_| "busy")
+                        .unwrap();
+                    moved_sent = true;
+                }
+                Event::SlotReactivated {
+                    key: kk,
+                    slot: 0,
+                    latency,
+                    abandoned,
+                    ..
+                } if *kk == key => {
+                    assert!(
+                        moved_sent,
+                        "a re-activation before the latency moved: {e:?}"
+                    );
+                    reactivated = Some((*latency, *abandoned));
+                }
+                _ => {}
+            }
+            events.push(format!("{e:?}"));
+        }
+    }
+    assert_eq!(
+        reactivated,
+        Some((4096, false)),
+        "the watched restart re-activated the slot at the moved latency; the events: {events:#?}"
+    );
+    drop(bridge);
+}
+
+/// A latency restart whose latency never moves ends its watch with exactly one record, after the bound: the state
+/// `RAISE_LATENCY` alone (the hostile VST3's controller raises `kLatencyChanged`, the latency unchanged). The record
+/// `slot.restart_unapplied` (warn, plugin area, the chain and slot) comes once, no sooner than
+/// `summoner_proc::RESTART_WATCH` after the restart, and no `slot.reactivated` comes at all.
+///
+/// Mutation: `mutant_restart_watch_off` (summoner-format-vst3): no watch, so no record.
+#[test]
+fn a_latency_restart_that_never_moves_the_latency_is_recorded_once_after_the_bound() {
+    if lab_plugins::absent(
+        "a_latency_restart_that_never_moves_the_latency_is_recorded_once_after_the_bound",
+    ) {
+        return;
+    }
+    use crate::common::drive::{Bridged, Drive};
+    let key = 14;
+    let (bridge, rx, link, logs) = restart_watch_chain("restart-unmoved", key);
+    let mut eng = Drive::new(noise(48_000 * 6), vec![Bridged::fx(&link)], 64);
+    bridge
+        .send(Command::SetState {
+            key,
+            state: vst3_state(0, 1, b"RAISE_LATENCY"),
+        })
+        .map_err(|_| "busy")
+        .unwrap();
+    let mut applied_at: Option<Instant> = None;
+    let mut events = Vec::new();
+    // Blocks until the bound and a margin past it have passed since the state's receipt (the record lands within a
+    // watch poll of the bound; the margin shows no second one follows).
+    let margin = summoner_proc::RESTART_WATCH + Duration::from_millis(600);
+    let until = Instant::now() + Duration::from_secs(10);
+    while applied_at.is_none_or(|t| t.elapsed() < margin) {
+        assert!(Instant::now() < until, "the state's receipt: {events:#?}");
+        eng.block();
+        assert!(
+            null_harness::settle(&link, Duration::from_millis(600)),
+            "the chain never acked"
+        );
+        std::thread::sleep(Duration::from_micros(1333));
+        while let Ok(e) = rx.try_recv() {
+            match &e {
+                Event::StateApplied { generation: 1, .. } => applied_at = Some(Instant::now()),
+                Event::SlotReactivated { .. } => {
+                    panic!("no re-activation: the latency never moved: {e:?}")
+                }
+                _ => {}
+            }
+            events.push(format!("{e:?}"));
+        }
+    }
+    drop(bridge); // shutdown: the child's orderly exit flushes its records
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end
+        && restart_watch_records(&logs)
+            .last()
+            .is_none_or(|l| l["msg"] != "session.end")
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let records = restart_watch_records(&logs);
+    let unapplied: Vec<&serde_json::Value> = records
+        .iter()
+        .filter(|l| l["msg"] == "slot.restart_unapplied")
+        .collect();
+    assert_eq!(unapplied.len(), 1, "exactly one record: {unapplied:#?}");
+    let r = unapplied[0];
+    assert_eq!(r["fields"]["chain"], key);
+    assert_eq!(r["fields"]["slot"], 0);
+    assert_eq!(
+        r["fields"]["watchedMs"],
+        summoner_proc::RESTART_WATCH.as_millis() as u64
+    );
+    // No sooner than the bound: the record's monotonic offset (ns) from the state's own record, both the child's.
+    let set = records
+        .iter()
+        .find(|l| l["msg"] == "state.set" && l["fields"]["chain"] == key)
+        .expect("state.set (host=debug)");
+    let gap_ns = r["mono"].as_u64().unwrap() - set["mono"].as_u64().unwrap();
+    assert!(
+        gap_ns >= summoner_proc::RESTART_WATCH.as_nanos() as u64,
+        "the record came {gap_ns} ns after the state, before the bound"
+    );
+}
+
+/// A `kLatencyChanged` the plugin raises from inside the host's OWN activation (many real plugins announce from their
+/// own `setActive`) is answered by the latency the cycle reads, and is dropped: no watch, no `slot.restart_unapplied`,
+/// no second re-activation. The hostile VST3's `ACTIVATE_RAISES` makes its processor raise the restart inside each
+/// `setActive (true)`; `RAISE_LATENCY` then `SET_LATENCY=4096` (each after the previous one's receipt) make the host
+/// re-activate the slot once; the blocks then run past `summoner_proc::RESTART_WATCH` and a margin.
+///
+/// Mutation: `mutant_cycle_restart_kept` (summoner-format-vst3) keeps the cycle's own restart: it is then watched, and
+/// recorded as unapplied after the bound.
+#[test]
+fn a_latency_restart_raised_inside_the_hosts_own_activation_is_dropped() {
+    if lab_plugins::absent("a_latency_restart_raised_inside_the_hosts_own_activation_is_dropped") {
+        return;
+    }
+    use crate::common::drive::{Bridged, Drive};
+    let key = 15;
+    let (bridge, rx, link, logs) = restart_watch_chain("restart-in-activation", key);
+    let mut eng = Drive::new(
+        noise(48_000 * 8),
+        vec![Bridged {
+            params: vec![1.0],
+            ..Bridged::fx(&link)
+        }],
+        64,
+    );
+    let states: [&[u8]; 3] = [b"ACTIVATE_RAISES", b"RAISE_LATENCY", b"SET_LATENCY=4096"];
+    let send = |generation: u64| {
+        bridge
+            .send(Command::SetState {
+                key,
+                state: vst3_state(0, generation, states[generation as usize - 1]),
+            })
+            .map_err(|_| "busy")
+            .unwrap();
+    };
+    send(1);
+    let mut events = Vec::new();
+    let mut reactivations = Vec::new();
+    let mut first_at: Option<Instant> = None;
+    let margin = summoner_proc::RESTART_WATCH + Duration::from_millis(600);
+    let until = Instant::now() + Duration::from_secs(15);
+    while first_at.is_none_or(|t| t.elapsed() < margin) {
+        assert!(Instant::now() < until, "no re-activation: {events:#?}");
+        eng.block();
+        assert!(
+            null_harness::settle(&link, Duration::from_millis(600)),
+            "the chain never acked"
+        );
+        std::thread::sleep(Duration::from_micros(1333));
+        while let Ok(e) = rx.try_recv() {
+            match &e {
+                Event::StateApplied { generation, ok, .. } => {
+                    assert!(ok, "{e:?}");
+                    if *generation < 3 {
+                        send(generation + 1);
+                    }
+                }
+                Event::SlotReactivated {
+                    key: kk,
+                    slot: 0,
+                    latency,
+                    ..
+                } if *kk == key => {
+                    reactivations.push(*latency);
+                    first_at.get_or_insert_with(Instant::now);
+                }
+                _ => {}
+            }
+            events.push(format!("{e:?}"));
+        }
+    }
+    drop(bridge);
+    assert_eq!(
+        reactivations,
+        [4096],
+        "one re-activation, none from the cycle's own restart: {events:#?}"
+    );
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end
+        && restart_watch_records(&logs)
+            .last()
+            .is_none_or(|l| l["msg"] != "session.end")
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let records = restart_watch_records(&logs);
+    let unapplied: Vec<_> = records
+        .iter()
+        .filter(|l| l["msg"] == "slot.restart_unapplied")
+        .collect();
+    assert!(unapplied.is_empty(), "no unapplied record: {unapplied:#?}");
+    assert!(
+        records.iter().any(|l| l["msg"] == "session.end"),
+        "the child's records were flushed"
+    );
+}

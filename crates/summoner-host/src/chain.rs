@@ -21,6 +21,27 @@ use summoner_proto::layout::Geometry;
 use summoner_proto::layout::*;
 use summoner_rt::region::{ChildPage, Region};
 
+/// A record's rate limit: the first goes, then at most one per interval, each carrying how many were held back since
+/// the last. Message thread only (a lock no other thread takes).
+#[derive(Default)]
+pub struct RateLimit(Mutex<(Option<std::time::Instant>, u64)>);
+
+impl RateLimit {
+    /// One occurrence at `now`: `Some(held back since the last record)` when it is recorded, else `None`.
+    pub fn note(&self, now: std::time::Instant, every: std::time::Duration) -> Option<u64> {
+        let mut g = self.0.lock().unwrap();
+        let (last, held) = &mut *g;
+        if last.is_some_and(|t| now.saturating_duration_since(t) < every)
+            && !cfg!(mutant_unapplied_unlimited)
+        {
+            *held += 1;
+            return None;
+        }
+        *last = Some(now);
+        Some(std::mem::take(held))
+    }
+}
+
 /// One slot of a chain, message-thread side.
 pub struct SlotEntry {
     pub name: String,
@@ -49,6 +70,8 @@ pub struct SlotEntry {
     /// A host `param.set` left a value for the processor; the poll moves `child_gen` once the plugin says
     /// none waits ([`summoner_proc::Plugin::host_set_pending`]), so a capture after it reads the applied state.
     pub host_set_waiting: AtomicBool,
+    /// The `slot.restart_unapplied` records' rate limit (message thread).
+    pub unapplied: RateLimit,
     /// A take that was given up (or deferred: the turn's one wait spent), re-attempted each turn (message thread).
     pub pending: Mutex<Option<PendingTake>>,
     /// The slot is enabled (`chain.load`'s `enabled`, absent = true;
@@ -1600,5 +1623,28 @@ mod io_rule_tests {
             eat(&mut h, &b);
         }
         assert_eq!(h, 0xB6100A1FD3594882, "digest (seeded widths)");
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::RateLimit;
+    use std::time::{Duration, Instant};
+
+    /// The first occurrence is recorded, those inside the interval are held back and counted, and the first past the
+    /// interval is recorded with that count (then the count starts again). `--cfg mutant_unapplied_unlimited` must fail
+    /// this.
+    #[test]
+    fn the_first_is_recorded_then_one_per_interval_with_the_count_held_back() {
+        let every = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let r = RateLimit::default();
+        assert_eq!(r.note(t0, every), Some(0));
+        for k in 1..=29 {
+            assert_eq!(r.note(t0 + Duration::from_secs(2 * k), every), None, "{k}");
+        }
+        assert_eq!(r.note(t0 + every, every), Some(29));
+        assert_eq!(r.note(t0 + every + Duration::from_secs(1), every), None);
+        assert_eq!(r.note(t0 + every * 3, every), Some(1));
     }
 }

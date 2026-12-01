@@ -29,9 +29,10 @@
 
 pub mod desc;
 mod midi;
+mod restart_watch;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use summoner_proc::{Block, Chunks, Dsp, Notice, ParamMeta, Plugin, SetOutcome, StateKind};
 use summoner_proto::layout::{
@@ -120,6 +121,11 @@ struct Inner {
     /// state set, which may report a change the processor applies only when re-activated). A kLatencyChanged at this
     /// latency needs no cycle.
     active_latency: AtomicU32,
+    /// A `kLatencyChanged` that arrived before the latency moved, still watched ([`restart_watch`]; message thread).
+    watch: Mutex<restart_watch::LatencyWatch>,
+    /// Restart flags taken out at the end of the host's own cycle ([`settle_after_cycle`]) that the next poll still acts
+    /// on (every flag but the cycle's own `kLatencyChanged`).
+    held_restart: AtomicI32,
     name: String,
     /// Every claimed index: its info (when `getParameterInfo` succeeded) and whether it may be driven.
     params: Vec<Param>,
@@ -143,6 +149,80 @@ struct Inner {
 
 /// A loaded VST3 slot.
 pub struct Vst3Plugin(Arc<Inner>);
+
+/// The start of the host's own cycle (a prepare or a re-activation), under the instance lock: the flags raised so far
+/// (before the cycle) and the active latency before it, so the cycle's end tells its own raises apart.
+struct CycleStart {
+    before: i32,
+    active: u32,
+}
+
+fn begin_cycle(i: &Inner, inst: &Instance) -> CycleStart {
+    CycleStart {
+        before: inst.take_restart(),
+        active: i.active_latency.load(Ordering::Relaxed),
+    }
+}
+
+/// The end of the host's own cycle, with the active latency just read ([`cycle_flags`] decides): the flags raised
+/// before and inside the cycle that the next poll still acts on are held for it, and the watch ends when the cycle
+/// moved the active latency (the move it waited for is applied). Message thread, under the instance lock.
+fn settle_after_cycle(i: &Inner, inst: &Instance, start: CycleStart) {
+    let inside = inst.take_restart();
+    let moved = i.active_latency.load(Ordering::Relaxed) != start.active;
+    let (held, clear) = cycle_flags(start.before, inside, moved);
+    i.held_restart.fetch_or(held, Ordering::AcqRel);
+    if clear {
+        i.watch.lock().unwrap().clear();
+    }
+}
+
+/// What a cycle's end keeps of the restart flags raised `before` it and `inside` it, given whether it `moved` the
+/// active latency; and whether the watch ends. Every flag is kept but two kinds of `kLatencyChanged`:
+/// - one raised INSIDE the cycle (many plugins announce from their own `setActive`): answered by the latency the cycle
+///   reads, so dropped;
+/// - one raised BEFORE it, when the cycle moved the active latency: that move is what it announced, applied now.
+///
+/// One raised before a cycle that did not move the latency is kept: its move is still to come, and the next poll
+/// watches for it. The watch ends only when the cycle moved the latency.
+///
+/// Mutations (never in a normal build): `--cfg mutant_cycle_restart_kept` keeps the cycle's own `kLatencyChanged`
+/// (`a_latency_restart_raised_inside_the_hosts_own_activation_is_dropped` and
+/// `a_cycle_keeps_what_it_did_not_answer` must fail); `--cfg mutant_cycle_drops_earlier_restart` drops one raised
+/// before an unmoving cycle, the lost restart again (`a_cycle_keeps_what_it_did_not_answer` must fail).
+fn cycle_flags(before: i32, inside: i32, moved: bool) -> (i32, bool) {
+    let inside_kept = if cfg!(mutant_cycle_restart_kept) {
+        inside
+    } else {
+        inside & !LATENCY_CHANGED
+    };
+    let before_kept = if moved || cfg!(mutant_cycle_drops_earlier_restart) {
+        before & !LATENCY_CHANGED
+    } else {
+        before
+    };
+    (inside_kept | before_kept, moved)
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::*;
+
+    #[test]
+    fn a_cycle_keeps_what_it_did_not_answer() {
+        const L: i32 = LATENCY_CHANGED;
+        const T: i32 = PARAM_TITLES_CHANGED;
+        // Raised inside the cycle: the latency announcement is answered by the cycle's read; titles are kept.
+        assert_eq!(cycle_flags(0, L | T, false), (T, false));
+        assert_eq!(cycle_flags(0, L, true), (0, true));
+        // Raised before a cycle that did not move the latency: kept (the move is still to come), the watch goes on.
+        assert_eq!(cycle_flags(L, 0, false), (L, false));
+        assert_eq!(cycle_flags(L | T, L, false), (L | T, false));
+        // Raised before a cycle that moved it: that move is applied now; the watch ends.
+        assert_eq!(cycle_flags(L | T, 0, true), (T, true));
+        assert_eq!(cycle_flags(0, 0, false), (0, false));
+    }
+}
 
 /// The plugin's `IMidiMapping`, every channel × controller, into `cc` (message thread).
 fn read_mapping(inst: &Instance, cc: &[AtomicU32]) {
@@ -231,6 +311,8 @@ fn load_why(d: &desc::Description, ch_in: u32, ch_out: u32) -> Result<Vst3Plugin
     Ok(Vst3Plugin(Arc::new(Inner {
         latency: AtomicU32::new(inst.latency()),
         active_latency: AtomicU32::new(u32::MAX),
+        watch: Mutex::new(restart_watch::LatencyWatch::default()),
+        held_restart: AtomicI32::new(0),
         inst: Mutex::new(inst),
         name: classes[i].name.clone(),
         params,
@@ -433,14 +515,20 @@ impl Plugin for Vst3Plugin {
     /// - `kMidiCCAssignmentChanged`: the MIDI mapping is read again, here;
     /// - `kParamTitlesChanged`: the titles are read again, here, index by index; an index whose info now fails keeps
     ///   its title, and the ids never change;
-    /// - `kLatencyChanged`, `kReloadComponent`, `kIoChanged`: it is re-activated (the reactivation handover); the
-    ///   cached latency is read again after that, in [`Dsp::reactivate`]. A `kLatencyChanged` alone
-    ///   whose latency equals the active processor's (read at its prepare or last re-activation) is nothing.
+    /// - `kReloadComponent`, `kIoChanged`: it is re-activated (the reactivation handover); the cached latency is read
+    ///   again after that, in [`Dsp::reactivate`].
+    /// - `kLatencyChanged` alone: re-activated likewise once its latency differs from the active processor's (read at
+    ///   its prepare or last re-activation). Raised while the latency is still the active one (a controller that
+    ///   announces before its processor moves), it is watched ([`restart_watch`]): [`Notice::Awaiting`] until the
+    ///   latency moves, then the re-activation, or [`Notice::Unapplied`] once after [`summoner_proc::RESTART_WATCH`].
+    ///   One raised inside the host's own prepare or re-activation (a plugin announcing from its own `setActive`) is
+    ///   answered by the latency read at that cycle's end, and is dropped there; one raised before a cycle is kept
+    ///   unless that cycle moved the latency ([`cycle_flags`]).
     /// - `kParamValuesChanged`: nothing (no cached value here needs a refresh, and nothing in the bridge reads one).
     fn poll(&self) -> Notice {
         let inst = self.0.inst.lock().unwrap();
         self.flush_controller(&inst);
-        let flags = inst.take_restart();
+        let flags = inst.take_restart() | self.0.held_restart.swap(0, Ordering::AcqRel);
         if flags & MIDI_CC_ASSIGNMENT_CHANGED != 0 {
             read_mapping(&inst, &self.0.cc);
         }
@@ -453,23 +541,29 @@ impl Plugin for Vst3Plugin {
                 }
             }
         }
-        if flags & (LATENCY_CHANGED | RELOAD_COMPONENT | IO_CHANGED) == 0 {
-            Notice::None
-        } else if flags & (RELOAD_COMPONENT | IO_CHANGED) == 0
-            && inst.latency() == self.0.active_latency.load(Ordering::Relaxed)
-        {
-            // kLatencyChanged alone, at the latency the active processor already has (a plugin may raise it from
-            // inside its own activation, delivered at the next poll): nothing to align, so no cycle and no report.
-            Notice::None
-        } else if flags & (RELOAD_COMPONENT | IO_CHANGED) == 0
-            && LATENCY_NO_CYCLE.load(Ordering::Relaxed)
-        {
-            // The test hooks' no-cycle way (`--test-latency-no-cycle`): the latency is read again and reported, with
-            // no cycle, so a real plugin's null can be taken without a re-activation in it.
-            let _ = self.0.latency.swap(inst.latency(), Ordering::Relaxed);
-            Notice::Latency
-        } else {
-            Notice::Reactivate
+        let mut watch = self.0.watch.lock().unwrap();
+        if flags & (RELOAD_COMPONENT | IO_CHANGED) != 0 {
+            // A full re-activation reads the latency again anyway.
+            watch.clear();
+            return Notice::Reactivate;
+        }
+        let active = self.0.active_latency.load(Ordering::Relaxed);
+        let step = watch.step(
+            std::time::Instant::now(),
+            flags & LATENCY_CHANGED != 0,
+            || inst.latency() != active,
+        );
+        match step {
+            restart_watch::Step::Idle => Notice::None,
+            restart_watch::Step::Awaiting => Notice::Awaiting,
+            restart_watch::Step::Expired => Notice::Unapplied,
+            restart_watch::Step::Moved if LATENCY_NO_CYCLE.load(Ordering::Relaxed) => {
+                // The test hooks' no-cycle way (`--test-latency-no-cycle`): the latency is read again and reported,
+                // with no cycle, so a real plugin's null can be taken without a re-activation in it.
+                let _ = self.0.latency.swap(inst.latency(), Ordering::Relaxed);
+                Notice::Latency
+            }
+            restart_watch::Step::Moved => Notice::Reactivate,
         }
     }
 
@@ -546,6 +640,7 @@ impl Plugin for Vst3Plugin {
         let i = &self.0;
         let max_points = i.params.len() + MAX_NOTES;
         let mut inst = i.inst.lock().unwrap();
+        let start = begin_cycle(i, &inst);
         // A failed prepare leaves no processor; that slot's blocks are then THREW (the host's report).
         let processor = inst
             .prepare(
@@ -559,6 +654,7 @@ impl Plugin for Vst3Plugin {
             .ok();
         i.latency.store(inst.latency(), Ordering::Relaxed);
         i.active_latency.store(inst.latency(), Ordering::Relaxed);
+        settle_after_cycle(i, &inst, start);
         drop(inst);
         // Every buffer the chain thread writes is in runecraft-rt's wired arena (the arena's own prefault).
         let dsp = Vst3Dsp {
@@ -637,6 +733,7 @@ impl Dsp for Vst3Dsp {
 
     /// The spec's cycle on the message thread, then the latency read again.
     fn reactivate(&mut self) -> Result<(), summoner_proc::Error> {
+        let start = begin_cycle(&self.inner, &self.inner.inst.lock().unwrap());
         let r = match self.processor.as_mut() {
             Some(p) => p.reactivate().map_err(|e| format!("{e:?}").into()),
             None => Err("not prepared".into()),
@@ -646,6 +743,7 @@ impl Dsp for Vst3Dsp {
         self.inner
             .active_latency
             .store(inst.latency(), Ordering::Relaxed);
+        settle_after_cycle(&self.inner, &inst, start);
         r
     }
 

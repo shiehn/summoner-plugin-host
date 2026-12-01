@@ -162,9 +162,15 @@ fn slot_of(sh: &Shared, key: u64, slot: u32) -> Option<(ChainArc, usize)> {
 /// How often the message thread looks at what plugins raised on their own ([`summoner_proc::Plugin::poll`]).
 const POLL: Duration = Duration::from_millis(50);
 
+/// The least time between two `slot.restart_unapplied` records of one slot (a plugin that keeps announcing latency
+/// changes it never makes is recorded once, then once a minute with a count).
+const UNAPPLIED_LOG_EVERY: Duration = Duration::from_secs(60);
+
 /// Every hosted slot's notices, then the reactivation handover's turn: a chain whose latency moved sends
-/// `latency.changed`.
-fn poll_plugins(sh: &Shared) {
+/// `latency.changed`. Returns whether any slot is watching an announced latency change that does not show yet
+/// ([`Notice::Awaiting`]): the message thread then polls again within [`summoner_proc::RESTART_WATCH_POLL`].
+fn poll_plugins(sh: &Shared) -> bool {
+    let mut watching = false;
     // One Turn per main-loop turn; at most one take of the turn may block.
     let mut turn = handover::Turn::new();
     for c in sh.all_chains() {
@@ -188,6 +194,30 @@ fn poll_plugins(sh: &Shared) {
                 Notice::None => {}
                 Notice::Latency => any = true,
                 Notice::Reactivate => s.restart_pending.store(true, Ordering::SeqCst),
+                Notice::Awaiting => watching = true,
+                Notice::Unapplied => {
+                    // The plugin announced a latency change that never showed (nothing changes). Recorded once, then
+                    // at most once per UNAPPLIED_LOG_EVERY per slot, with how many went unrecorded since the last.
+                    if let Some(quiet) = s.unapplied.note(Instant::now(), UNAPPLIED_LOG_EVERY) {
+                        use crate::diag::{Level, Value, area, hashed, log};
+                        log(
+                            Level::Warn,
+                            area::PLUGIN,
+                            corr(c.key),
+                            "slot.restart_unapplied",
+                            vec![
+                                ("chain", Value::U64(c.key)),
+                                ("slot", Value::U64(k as u64)),
+                                ("name", Value::Str(hashed(&s.name))),
+                                (
+                                    "watchedMs",
+                                    Value::U64(summoner_proc::RESTART_WATCH.as_millis() as u64),
+                                ),
+                                ("unrecorded", Value::U64(quiet)),
+                            ],
+                        );
+                    }
+                }
                 // A notice a later slot raises: nothing this host acts on.
                 _ => {}
             }
@@ -197,6 +227,7 @@ fn poll_plugins(sh: &Shared) {
             check_latency(sh, &c);
         }
     }
+    watching
 }
 
 /// The reactivation handover on the message thread, for one slot, one turn (the handover's API for a child,
@@ -434,8 +465,15 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
         ui.no_activate = sh.opts.no_activate;
     }
     let mut polled = Instant::now();
+    // A slot watches an announced latency change ([`Notice::Awaiting`]): the plugins are polled at the watch's pace.
+    let mut watching = false;
     loop {
         let wait = if ui.windows.is_empty() { POLL } else { UI_TICK };
+        let wait = if watching {
+            wait.min(summoner_proc::RESTART_WATCH_POLL)
+        } else {
+            wait
+        };
         let next = match ops.recv_timeout(wait) {
             Ok(op) => Some(op),
             Err(RecvTimeoutError::Timeout) => None,
@@ -518,8 +556,13 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
         }
         let Some(Posted { corr: req_corr, op }) = next else {
             let every = if ui.windows.is_empty() { POLL } else { UI_POLL };
+            let every = if watching {
+                every.min(summoner_proc::RESTART_WATCH_POLL)
+            } else {
+                every
+            };
             if polled.elapsed() >= every {
-                poll_plugins(&sh);
+                watching = poll_plugins(&sh);
                 // The arena's control-tick work, here on the message thread: blocks a chain thread dropped (an
                 // unwind) freed, and a reserve chunk mapped ahead of the next chain's need.
                 let arena = runecraft_rt::arena::RtArena::global();
@@ -586,7 +629,7 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
                 shutdown(&sh, id)
             }
         }
-        poll_plugins(&sh);
+        watching = poll_plugins(&sh);
         polled = Instant::now();
     }
     close_windows(&sh, &mut ui, None);
@@ -1149,6 +1192,7 @@ fn load(sh: &Shared, m: codec::ChainLoad, fd: OwnedFd, instance_given: bool) {
             misaligned: AtomicU64::new(0),
             restart_pending: AtomicBool::new(false),
             host_set_waiting: AtomicBool::new(false),
+            unapplied: crate::chain::RateLimit::default(),
             pending: Mutex::new(None),
             enabled: AtomicBool::new(initially_enabled(i, d.enabled)),
             calls: AtomicU64::new(0),

@@ -129,6 +129,8 @@ impl<T: core::marker::Copy> core::ops::deref::DerefMut for summoner_proc::RtVec<
 impl<T> core::marker::Send for summoner_proc::RtVec<T> where runecraft_rt::arena::ArenaSlice<T>: core::marker::Send
 impl<T> core::marker::Sync for summoner_proc::RtVec<T> where runecraft_rt::arena::ArenaSlice<T>: core::marker::Sync
 pub const summoner_proc::Io::STEREO: summoner_proc::Io = _
+pub const summoner_proc::RESTART_WATCH: core::time::Duration = _
+pub const summoner_proc::RESTART_WATCH_POLL: core::time::Duration = _
 pub const summoner_proc::RT_OWNER: runecraft_rt::arena::Owner = runecraft_rt::arena::Owner::Host
 pub field summoner_proc::Block::channels: &'a mut [runecraft_rt::arena::ArenaSlice<f32>]
 pub field summoner_proc::Block::frames: usize
@@ -225,9 +227,11 @@ pub trait summoner_proc::Plugin: core::marker::Send + core::marker::Sync
 pub type summoner_proc::ResizeHookFn = unsafe extern "C" fn(*mut core::ffi::c_void, i32, *mut f64, *mut f64) -> i32
 pub variant summoner_proc::EditorSource::AuUnit(summoner_proc::AuUnit)
 pub variant summoner_proc::EditorSource::None
+pub variant summoner_proc::Notice::Awaiting
 pub variant summoner_proc::Notice::Latency
 pub variant summoner_proc::Notice::None
 pub variant summoner_proc::Notice::Reactivate
+pub variant summoner_proc::Notice::Unapplied
 pub variant summoner_proc::ParentWindow::Hwnd(usize)
 pub variant summoner_proc::ParentWindow::NsView(usize)
 pub variant summoner_proc::ParentWindow::X11(u64)

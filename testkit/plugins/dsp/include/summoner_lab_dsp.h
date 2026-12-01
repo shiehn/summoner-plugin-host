@@ -128,6 +128,11 @@ enum Param : uint32_t {
 // faults, "SLOW=<ms>" sleeps first, "FAIL" is refused; "BIG" makes getState() return 64 MiB + 1 bytes;
 // "LATER=<ms>:<frames>" changes the latency to <frames> (at most 8192), <ms> later, on a thread of its own (its VST3
 // controller raises restartComponent (kLatencyChanged) 20 ms after that). The instance must outlive the delay.
+// "RAISE_LATENCY" leaves the processor as it is (its VST3 controller raises restartComponent (kLatencyChanged) at once,
+// from setComponentState); "SET_LATENCY=<frames>" changes the latency to <frames> (at most 8192) at once, raising
+// nothing. The two in that order: a restart that arrives before the latency moves, with no timing in it.
+// "ACTIVATE_RAISES" changes nothing in the DSP; its VST3 processor raises restartComponent (kLatencyChanged) from inside
+// every setActive (true) from then on, the latency unchanged (a restart inside the host's own activation).
 //
 // The getState knobs and the transport reporter (for the host application's state and transport tests). Each is applied
 // (true) and is a MODE: it lasts until the next setState, and any other state (a normal one included) ends it.

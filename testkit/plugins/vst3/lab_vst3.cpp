@@ -112,6 +112,12 @@ namespace sas::lab::vst3 {
 #endif
 constexpr int kKind = SUMMONER_LAB_KIND;
 constexpr bool kSynth = kKind == 2;
+
+// The hostile kind's "ACTIVATE_RAISES" state: the component handler of the controller that took it, so the processor
+// raises restartComponent (kLatencyChanged) from inside each setActive (true) from then on (as many real plugins do from
+// their own activation). One per module (a test loads one such instance); valid while that controller holds the
+// handler: cleared when the host takes it back (setComponentHandler (nullptr)) or terminates the controller.
+std::atomic<IComponentHandler*> gActivationRaises{nullptr};
 // The quad fixture's main buses are 4 wide (L R Ls Rs) and refuse stereo; the wide fixtures reuse it with
 // SUMMONER_LAB_QUAD_IN / _OUT channels (1, 2, 4 or 6) on the input / output bus. Every other bundle is stereo.
 #if defined(SUMMONER_LAB_FIXTURE_QUAD)
@@ -328,7 +334,11 @@ public:
 #endif
         if (state)
             core_->reset();
-        return AudioEffect::setActive(state);
+        const tresult r = AudioEffect::setActive(state);
+        if (kKind == 3 && state)
+            if (IComponentHandler* h = gActivationRaises.load())
+                h->restartComponent(kLatencyChanged);  // inside the host's own activation, the latency unchanged
+        return r;
     }
 
     uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE { return core_->latency(); }
@@ -681,6 +691,17 @@ class LabController : public LabControllerBase, public IMidiMapping {
 public:
     explicit LabController(const HostileConfig& cfg) : cfg_(cfg) {}
 
+    tresult PLUGIN_API setComponentHandler(IComponentHandler* handler) SMTG_OVERRIDE {
+        if (handler != componentHandler.get())
+            releaseActivationRaises();
+        return LabControllerBase::setComponentHandler(handler);
+    }
+
+    tresult PLUGIN_API terminate() SMTG_OVERRIDE {
+        releaseActivationRaises();
+        return LabControllerBase::terminate();
+    }
+
     tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
         const tresult r = LabControllerBase::initialize(context);
         if (r != kResultOk)
@@ -816,6 +837,22 @@ public:
             return kResultOk;
         }
 #endif
+        if (kKind == 3 && bytes.size() == 15 && std::memcmp(bytes.data(), "ACTIVATE_RAISES", 15) == 0) {
+            // From now on the processor raises kLatencyChanged from inside each setActive (true) (gActivationRaises).
+            gActivationRaises.store(componentHandler.get());
+            return kResultOk;
+        }
+        // RAISE_LATENCY is the hostile kind's own (not the CTXMIDI fixture's "RESTART=<flags>"): the hostile processor
+        // must take the state as applied with its latency untouched, which only the hostile core's knob parser does.
+        if (kKind == 3 && bytes.size() == 13 && std::memcmp(bytes.data(), "RAISE_LATENCY", 13) == 0) {
+            // The restart before the latency moves: kLatencyChanged at once, from here, on the thread that set the
+            // state; the processor's latency is unchanged (until a "SET_LATENCY=<frames>" state moves it).
+            if (componentHandler)
+                componentHandler->restartComponent(kLatencyChanged);
+            return kResultOk;
+        }
+        if (kKind == 3 && bytes.size() > 12 && std::memcmp(bytes.data(), "SET_LATENCY=", 12) == 0)
+            return kResultOk;  // the processor's latency moves at once; the controller raises nothing
         if (kKind == 3 && bytes.size() > 6 && std::memcmp(bytes.data(), "LATER=", 6) == 0) {
             // The processor changes its latency <ms> later; this controller tells the host 20 ms after that, from a
             // thread of its own, as a plugin that notices its own latency change does.
@@ -973,6 +1010,13 @@ public:
         DEF_INTERFACE(IMidiMapping)
     END_DEFINE_INTERFACES(LabControllerBase)
     REFCOUNT_METHODS(LabControllerBase)
+
+    // This controller's handler stops being the one ACTIVATE_RAISES uses (only if it still is).
+    void releaseActivationRaises() {
+        IComponentHandler* mine = componentHandler.get();
+        if (mine != nullptr)
+            gActivationRaises.compare_exchange_strong(mine, nullptr);
+    }
 
 private:
     HostileConfig cfg_;

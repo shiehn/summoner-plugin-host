@@ -629,7 +629,27 @@ pub enum Notice {
     /// The plugin asks to be re-activated (VST3 `kLatencyChanged`) before what it reports applies: the host takes
     /// the slot's [`Dsp`] out of the chain, calls [`Dsp::reactivate`], puts it back, then reads the latency.
     Reactivate,
+    /// The plugin announced a latency change that its reported latency does not show yet (a VST3 controller may
+    /// raise `kLatencyChanged` before its processor's latency moves). Nothing to do yet: the plugin keeps watching,
+    /// and the host polls again within [`RESTART_WATCH_POLL`] while any slot answers this. A later poll answers
+    /// [`Notice::Reactivate`] (or [`Notice::Latency`]) once the latency moves, or [`Notice::Unapplied`] after
+    /// [`RESTART_WATCH`]. A newer announcement starts the watch again; watches never stack.
+    Awaiting,
+    /// An announced latency change that never showed within [`RESTART_WATCH`]: nothing changes, the watch ends, and
+    /// the host records it once.
+    Unapplied,
 }
+
+/// How long a plugin watches its reported latency after it announced a change that does not show yet
+/// ([`Notice::Awaiting`]), from its newest announcement.
+pub const RESTART_WATCH: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How often the host polls while a slot answers [`Notice::Awaiting`] (message thread; otherwise it polls at its own
+/// slower pace). While ANY slot is watching, the host polls EVERY slot of every chain at this pace (100 Hz): a poll is
+/// one restart-flag read per slot, plus one latency query per watching slot. A plugin that re-announces a change it
+/// never makes more often than [`RESTART_WATCH`] keeps that pace up for as long as it does; the host records it (rate
+/// limited) and nothing else changes.
+pub const RESTART_WATCH_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// A prepared processor's audio buses: the input and output channels it takes and writes, as the host application
 /// expects them reported for a hosted plugin. Fixed at prepare: the host reads it once per prepare and caches it per

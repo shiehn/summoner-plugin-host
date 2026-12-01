@@ -40,6 +40,9 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   alternate signal stack sized for two kernel signal frames and the handler, unmapped when the thread ends; macOS:
   std's stack already suffices; Windows: the thread's stack guarantee is raised). It allocates: call it first thing in
   a thread, never on an audio callback. The host program calls it at the start of every thread it starts.
+- `summoner_proc::Notice::Awaiting` and `Notice::Unapplied`, with `summoner_proc::RESTART_WATCH` (2 s) and
+  `RESTART_WATCH_POLL` (10 ms): a plugin that announced a latency change its reported latency does not show yet keeps
+  watching it, and the host polls at the watch's pace meanwhile; a change that never shows ends the watch once.
 
 ### Changed (breaking, on macOS)
 
@@ -64,6 +67,12 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   arming thread's stack stays for the process's lifetime, so a fault in a plugin's exit-time destructor is still
   logged; another thread's is disabled, then unmapped, when it ends. A thread a plugin creates itself still has std's
   stack (or none).
+- A VST3 `kLatencyChanged` raised before the processor's latency moves is no longer lost. It was taken as "nothing
+  changed" at the poll that saw it, so the later move was never applied (no re-activation, no `latency.changed`); it
+  is now watched for up to 2 s from the newest restart, and the re-activation runs when the latency moves. If it never
+  moves, the host records `slot.restart_unapplied` (rate limited: the first, then at most one a minute per slot, with
+  a count) and nothing changes. A `kLatencyChanged` a plugin raises inside the host's own prepare or re-activation is
+  answered by the latency read there and dropped, as before.
 - `summoner-sys`'s quickstart accepts the typed `Unsupported` that `qos::current()` returns on Linux.
 - The build-time dev plugin roots (`SUMMONER_DEV_PLUGIN_ROOTS`) accept Windows paths: entries are separated by the
   target's own path-list separator, so a drive letter is no longer read as two entries.

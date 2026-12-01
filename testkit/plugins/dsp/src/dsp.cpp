@@ -478,6 +478,19 @@ public:
         }
         if (startsWith(d, n, "FAIL"))
             return false;
+        if (n == 15 && startsWith(d, n, "ACTIVATE_RAISES"))
+            return true;  // the VST3 wrapper's (its processor raises the restart from setActive); nothing here
+        if (n == 13 && startsWith(d, n, "RAISE_LATENCY"))
+            return true;  // the controller's (it raises the restart); the processor keeps its latency
+        if (startsWith(d, n, "SET_LATENCY=")) {
+            // "SET_LATENCY=<frames>": the latency changes to <frames> (at most 8192) at once, in this call, and nothing
+            // raises a restart (with "RAISE_LATENCY" before it: the restart arrived before the latency moved).
+            uint64_t frames = 0;
+            for (size_t i = 12; i < n && d[i] >= '0' && d[i] <= '9' && frames < 8192; ++i)
+                frames = frames * 10 + (d[i] - '0');
+            p_.set(hostile::LatencyFrames, float(std::min<uint64_t>(frames, 8192)) / 8192.0f);
+            return true;
+        }
         if (startsWith(d, n, "LATER=")) {
             // "LATER=<ms>:<frames>": the latency changes to <frames>, <ms> later, on a thread of the plugin's own (a
             // plugin that changes its latency outside any host call; the controller raises the restart, see the
