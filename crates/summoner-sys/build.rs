@@ -160,6 +160,9 @@ fn vst3() {
         Ok("linux") if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") => {
             "linux.cpp"
         }
+        Ok("windows") if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") => {
+            "windows.cpp"
+        }
         _ => panic!("no VST3 module loader for this target"),
     };
     b.warnings(false)
@@ -172,6 +175,8 @@ fn vst3() {
     match module {
         "macos.cpp" => println!("cargo:rustc-link-lib=framework=CoreFoundation"),
         "linux.cpp" => println!("cargo:rustc-link-lib=dl"),
+        // The SDK's FUID::generate calls CoCreateGuid.
+        "windows.cpp" => println!("cargo:rustc-link-lib=ole32"),
         _ => unreachable!(),
     }
     println!("cargo:rustc-env=SUMMONER_VST3_SDK_ROOT={sdk}");

@@ -135,6 +135,8 @@ fn the_recorder_sees_a_stat_of_the_bundle_and_nothing_forbidden() {
     assert_eq!(violations(&log), Vec::<String>::new());
 }
 
+// unix: the file-access recorder and its folder list are unix's (Windows has no recorder yet).
+#[cfg(unix)]
 #[test]
 fn the_violation_check_flags_each_forbidden_folder() {
     let home = real_home().unwrap();

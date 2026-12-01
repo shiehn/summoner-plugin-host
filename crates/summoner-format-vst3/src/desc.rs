@@ -87,18 +87,29 @@ mod tests {
 
     #[test]
     fn a_vst3_ref_is_a_slot_and_others_are_not() {
-        let r: summoner_proto::plugin::PluginRef = serde_json::from_str(
-            r#"{"format":"vst3","path":"/x/g.vst3","classId":"5341534c4c4142010000005000000000","name":"Summoner Lab Gain"}"#,
-        )
+        // An absolute path of this OS (a ref's path is checked as one).
+        let (path, json_path) = if cfg!(windows) {
+            (r"C:\x\g.vst3", r"C:\\x\\g.vst3")
+        } else {
+            ("/x/g.vst3", "/x/g.vst3")
+        };
+        let r: summoner_proto::plugin::PluginRef = serde_json::from_str(&format!(
+            r#"{{"format":"vst3","path":"{json_path}","classId":"5341534c4c4142010000005000000000","name":"Summoner Lab Gain"}}"#
+        ))
         .unwrap();
         let d = of_ref(&r).unwrap();
         assert_eq!(
             (d.name.as_str(), d.file.as_str()),
-            ("Summoner Lab Gain", "/x/g.vst3")
+            ("Summoner Lab Gain", path)
         );
-        let au: summoner_proto::plugin::PluginRef = serde_json::from_str(
-            r#"{"format":"au","path":"/x/g.component","auCodes":"61756678-534c676e-5361534c","name":"x"}"#,
-        )
+        let au_path = if cfg!(windows) {
+            r"C:\\x\\g.component"
+        } else {
+            "/x/g.component"
+        };
+        let au: summoner_proto::plugin::PluginRef = serde_json::from_str(&format!(
+            r#"{{"format":"au","path":"{au_path}","auCodes":"61756678-534c676e-5361534c","name":"x"}}"#
+        ))
         .unwrap();
         assert!(of_ref(&au).is_none());
     }

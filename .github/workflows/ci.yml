@@ -91,3 +91,13 @@ jobs:
       - run: cargo check -p summoner-proto -p summoner-rt -p summoner-plugin -p summoner --all-targets --locked
       - run: cargo test -p summoner-rt -p summoner --locked --no-fail-fast -- --test-threads 2
       - run: cargo test -p summoner-proto --lib --locked --no-fail-fast -- --test-threads 2
+      # summoner-sys with the VST3 shim (built against the pinned SDK, fetched by pin and verified by the build) and
+      # summoner-format-vst3: compile, lint and unit tests. No plugin is built or loaded here: loading a real plugin on
+      # Windows is not yet covered by CI.
+      - uses: actions/cache@v4
+        with:
+          path: target.noindex/sdk-cache
+          key: sdk-${{ runner.os }}-${{ hashFiles('testkit/plugins/vst3-sdk.pins', 'tools/fetch-vst3-subs.sh') }}
+      - run: ls "$SUMMONER_VST3_SDK_CACHE"/.fetch-*-vst3sdk >/dev/null 2>&1 || tools/fetch-vst3-subs.sh --superproject
+      - run: cargo clippy -p summoner-sys -p summoner-format-vst3 --all-targets --locked --features summoner-sys/vst3,summoner-sys/lab-deaths -- -D warnings
+      - run: cargo test -p summoner-sys -p summoner-format-vst3 --locked --no-fail-fast --features summoner-sys/vst3,summoner-sys/lab-deaths -- --test-threads 2

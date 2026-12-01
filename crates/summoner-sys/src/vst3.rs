@@ -263,6 +263,9 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "vst3/macos.rs"]
 mod platform;
+#[cfg(windows)]
+#[path = "vst3/windows.rs"]
+mod platform;
 
 /// A shim call that did not succeed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -278,7 +281,7 @@ pub enum Error {
 }
 
 /// Checks a bundle's executable before anything of it is loaded: on Linux `Contents/x86_64-linux/<name>.so` must be a
-/// little-endian x86-64 ELF shared object. On macOS a typed `Unsupported` (the probe checks a bundle's Mach-O slices
+/// little-endian x86-64 ELF shared object; on Windows `Contents\x86_64-win\<name>.vst3` an x86-64 DLL in the 64-bit PE format. On macOS a typed `Unsupported` (the probe checks a bundle's Mach-O slices
 /// itself). The bundle has passed the bundle gate.
 pub fn check_executable(bundle: &crate::bundle::Bundle) -> std::io::Result<()> {
     platform::check_executable(bundle)
@@ -876,6 +879,8 @@ pub fn shim_library() -> std::path::PathBuf {
 mod tests {
     /// The SDK's folder walk (`Module::getModulePaths` and friends, in `module_mac.mm`) is not in
     /// the shim library, defined or referenced, nor is any API that enumerates the system's plugin folders.
+    // unix: it reads the static library with `nm` (MSVC builds a .lib, and no nm is installed there).
+    #[cfg(unix)]
     #[test]
     fn the_shim_has_no_path_enumerating_code() {
         let lib = super::shim_library();
