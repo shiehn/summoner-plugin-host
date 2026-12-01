@@ -37,6 +37,8 @@ pub mod images;
 /// Windows: the kill-on-close job check (the host program's orphan rule there).
 #[cfg(windows)]
 pub mod job;
+mod lexpath;
+mod links;
 pub mod num;
 pub mod proc_exit;
 pub mod qos;

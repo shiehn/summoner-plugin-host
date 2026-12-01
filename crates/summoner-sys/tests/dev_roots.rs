@@ -7,12 +7,13 @@ mod dev_roots;
 use dev_roots::dev_roots;
 use std::ffi::OsStr;
 
+/// Unix paths, checked by the Unix rule on every host (the Windows shapes are `windows_dev_roots.rs`).
 #[test]
 fn unset_is_no_dev_roots_and_one_plain_path_is_the_fence() {
     assert_eq!(dev_roots(None), Ok(None));
     for v in ["/a", "/dev/fence", "/a/b c/d"] {
         assert_eq!(
-            dev_roots(Some(OsStr::new(v))),
+            dev_roots::dev_roots_for(Some(OsStr::new(v)), dev_roots::Family::Unix),
             Ok(Some(v.to_string())),
             "{v}"
         );

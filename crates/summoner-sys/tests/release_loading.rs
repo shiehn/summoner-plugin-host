@@ -5,7 +5,8 @@
 //! `SUMMONER_DEV_PLUGIN_ROOTS`) lexically, and a link pointing out of the lab before its target is touched: the
 //! file-access recorder (`libsummoner_lab_fswatch.dylib`, injected into a child run of this binary) proves no syscall left
 //! the lab.
-#![cfg(feature = "release-loading")]
+// unix only: the links are symbolic links and the recorder an injected dylib (Windows: windows_gate_links.rs).
+#![cfg(all(unix, feature = "release-loading"))]
 #[path = "../../../testkit/plugins/lab_plugins.rs"]
 mod lab_plugins;
 

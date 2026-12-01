@@ -37,7 +37,6 @@
 //!   post-load check below is kept. Turning it on for real plugin folders is a separate, deliberate decision.
 //!
 //! No `unsafe` in this module: `std::fs::symlink_metadata` is the `lstat`; the image list is [`crate::images`].
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -154,7 +153,7 @@ pub fn dev_fence() -> Option<&'static str> {
 /// each read-only, self-contained pin is put. A pinned bundle is accepted only at exactly
 /// `<pins>/<sha8>/<vst3|au>/<name>.<ext>`, its format matching, under every rule the build roots have.
 pub fn pinned_root() -> Option<PathBuf> {
-    dev_fence().map(|l| PathBuf::from(format!("{l}/bin/test-plugins")))
+    dev_fence().map(|l| PathBuf::from(crate::lexpath::join_text(l, &["bin", "test-plugins"])))
 }
 
 /// The format's allowed root: `<repo>/target.noindex/plugins/<au|vst3>`, if it lies under the build's
@@ -173,7 +172,7 @@ pub fn dev_repo() -> Option<&'static str> {
 /// [`allowed_root`], pure: `<repo>/target.noindex/plugins/<au|vst3>` if it lies lexically under `fence`, else `None`
 /// (a repo outside the fence has no build roots at all).
 pub fn allowed_root_in(fence: &str, repo: &str, format: Format) -> Option<PathBuf> {
-    let root = format!("{repo}/target.noindex/plugins/{}", format.dir());
+    let root = crate::lexpath::join_text(repo, &["target.noindex", "plugins", format.dir()]);
     let (l, r) = (lexical_segments(fence)?, lexical_segments(&root)?);
     (r.len() > l.len() && (unfenced() || r[..l.len()] == l[..])).then(|| PathBuf::from(root))
 }
@@ -185,13 +184,10 @@ const fn unfenced() -> bool {
     cfg!(mutant_dev_roots_unfenced)
 }
 
-/// The segments of a plain absolute path, or `None` (relative, `.` / `..` / empty segments, a trailing `/`).
+/// The segments of a plain absolute path, or `None` (relative, `.` / `..` / empty segments, a trailing separator):
+/// this OS's rule ([`crate::lexpath`]).
 pub(crate) fn lexical_segments(p: &str) -> Option<Vec<&str>> {
-    let rest = p.strip_prefix('/')?;
-    let segs: Vec<&str> = rest.split('/').collect();
-    segs.iter()
-        .all(|s| !s.is_empty() && *s != "." && *s != "..")
-        .then_some(segs)
+    crate::lexpath::segments(p)
 }
 
 /// `lstat` of `p`: a directory (`dir`) or a regular file with one link (`!dir`), never a symlink.
@@ -211,7 +207,7 @@ fn plain(p: &Path, dir: bool) -> Result<(), Refusal> {
     if !t.is_file() {
         return Err(Refusal::NotABundle(p.into()));
     }
-    if m.nlink() != 1 {
+    if crate::links::count(p, &m) != 1 {
         return Err(Refusal::HardLink(p.into()));
     }
     Ok(())
@@ -414,13 +410,12 @@ impl Bundle {
         // Lexically inside the development fence: now lstat each segment from SUMMONER_DEV_PLUGIN_ROOTS down (all inside the development fence
         // tree).
         let lsegs = lexical_segments(lab).ok_or(Refusal::NoRoots)?;
-        let mut p = PathBuf::from("/");
-        for (i, seg) in segs.iter().enumerate() {
-            p.push(seg);
+        for i in 0..segs.len() {
             if i + 1 >= lsegs.len() {
-                plain(&p, true)?;
+                plain(&crate::lexpath::path_of(&segs[..=i]), true)?;
             }
         }
+        let p = crate::lexpath::path_of(&segs);
         walk(&p, 0)?;
         if !in_build {
             // A pin: after the lstat walk (so a link is still refused as one), before anything opens the
@@ -508,7 +503,7 @@ fn resolve(segs: &[&str], fence: Option<&[&str]>) -> Result<PathBuf, Refusal> {
     let mut done: Vec<String> = Vec::new();
     let mut todo: VecDeque<String> = segs.iter().map(|s| s.to_string()).collect();
     let mut links = 0;
-    let join = |d: &[String]| PathBuf::from(format!("/{}", d.join("/")));
+    let join = |d: &[String]| crate::lexpath::path_of(d);
     while let Some(seg) = todo.pop_front() {
         match seg.as_str() {
             "" | "." => continue,
@@ -541,11 +536,12 @@ fn resolve(segs: &[&str], fence: Option<&[&str]>) -> Result<PathBuf, Refusal> {
         let target = std::fs::read_link(&here).map_err(|_| Refusal::NotABundle(here.clone()))?;
         let target = target.to_str().ok_or(Refusal::NotLexical)?;
         done.pop();
-        if target.starts_with('/') {
+        let (absolute, parts) = crate::lexpath::link_target(target).ok_or(Refusal::NotLexical)?;
+        if absolute {
             done.clear();
         }
-        for t in target.split('/').rev() {
-            todo.push_front(t.to_string());
+        for t in parts.into_iter().rev() {
+            todo.push_front(t);
         }
     }
     if done.is_empty() {
@@ -583,7 +579,7 @@ fn path_text(p: &Path) -> Result<&str, String> {
 
 /// The segments of a plain absolute path, or the `not plain` refusal.
 fn plain_segments(p: &str) -> Result<Vec<&str>, String> {
-    if !p.starts_with('/') {
+    if !crate::lexpath::is_absolute(p) {
         return Err(format!("not plain: {p} is not absolute"));
     }
     lexical_segments(p)
@@ -605,7 +601,8 @@ impl PluginRoot {
         )?;
         let lsegs = plain_segments(lab).map_err(|e| format!("the build's lab root: {e}"))?;
         let segs = plain_segments(value)?;
-        let want = format!("{lab}/bin/test-plugins/");
+        let mut want = crate::lexpath::join_text(lab, &["bin", "test-plugins"]);
+        want.push(crate::lexpath::SEP);
         let shaped = if unfenced() {
             segs.len() >= 3 && segs[segs.len() - 3..segs.len() - 1] == ["bin", "test-plugins"]
         } else {
@@ -617,7 +614,7 @@ impl PluginRoot {
             ));
         }
         for n in lsegs.len().min(segs.len())..=segs.len() {
-            lstat_dir(Path::new(&format!("/{}", segs[..n].join("/"))))?;
+            lstat_dir(&crate::lexpath::path_of(&segs[..n]))?;
         }
         Ok(PluginRoot {
             path: PathBuf::from(value),
@@ -642,8 +639,9 @@ impl PluginRoot {
                 && segs[rsegs.len()] == "vst3";
             let leaf = segs.last().copied().unwrap_or_default();
             if !under || leaf.len() <= ".vst3".len() || !leaf.ends_with(".vst3") {
+                let sep = crate::lexpath::SEP;
                 return Err(format!(
-                    "outside --plugin-root: {file} is not {root}/vst3/<name>.vst3"
+                    "outside --plugin-root: {file} is not {root}{sep}vst3{sep}<name>.vst3"
                 ));
             }
             Ok(())
@@ -892,125 +890,7 @@ impl LoadCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A shipped build (no development root) does not walk the bundle's inside; a development build does (the development gate's walk). The
-    /// same lab-scratch copy of the test gain plugin, a symlink and a hard link inside it (both pointing inside the bundle),
-    /// judged both ways. The shipped variant has no fence, so only lab paths are given to it, and nothing it follows
-    /// leaves the bundle.
-    #[cfg(feature = "release-loading")]
-    #[test]
-    fn a_shipped_build_does_not_walk_the_inside_and_a_lab_build_does() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let gain = repo.join("target.noindex/plugins/vst3/summoner-lab-gain.vst3");
-        let s = repo
-            .join(format!(
-                "target.noindex/tmp/g3-no-walk-{}",
-                std::process::id()
-            ))
-            .to_path_buf();
-        let _ = std::fs::remove_dir_all(&s);
-        std::fs::create_dir_all(&s).unwrap();
-        let s = s.canonicalize().unwrap();
-        fn copy(from: &Path, to: &Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
-                let t = e.file_type().unwrap();
-                if t.is_dir() {
-                    copy(&e.path(), &to.join(e.file_name()));
-                } else {
-                    assert!(t.is_file(), "{:?}", e.path());
-                    std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
-                }
-            }
-        }
-        let b = s.join("summoner-lab-gain.vst3");
-        copy(&gain, &b);
-        let lab = dev_fence();
-        let link = b.join("Contents/Resources-link");
-        std::os::unix::fs::symlink("MacOS", &link).unwrap();
-        let shipped = |p: &Path| Bundle::check_release_in(p, Format::Vst3, None).map(|x| x.path);
-        let labbed = |p: &Path| Bundle::check_release_in(p, Format::Vst3, lab).map(|x| x.path);
-        assert_eq!(labbed(&b).unwrap_err(), Refusal::Symlink(link.clone()));
-        assert_eq!(
-            shipped(&b).unwrap(),
-            b,
-            "no walk: the inside link is not looked at"
-        );
-        std::fs::remove_file(&link).unwrap();
-        let plist = b.join("Contents/Info.plist");
-        std::fs::hard_link(&plist, s.join("plist.hard")).unwrap();
-        assert_eq!(labbed(&b).unwrap_err(), Refusal::HardLink(plist));
-        assert_eq!(
-            shipped(&b).unwrap(),
-            b,
-            "no walk: the hard link is not looked at"
-        );
-        // Everything else of the policy is the same without a development root: the lexical and extension refusals, and the
-        // resolved path a directory with the extension.
-        assert_eq!(
-            shipped(&s.join("x/../summoner-lab-gain.vst3")).unwrap_err(),
-            Refusal::NotLexical
-        );
-        assert_eq!(
-            shipped(&s.join("summoner-lab-gain.vst")).unwrap_err(),
-            Refusal::Extension(s.join("summoner-lab-gain.vst"))
-        );
-        let file = s.join("file.vst3");
-        std::fs::write(&file, b"not a bundle").unwrap();
-        assert!(shipped(&file).is_err(), "a regular file is not a bundle");
-        std::fs::remove_dir_all(&s).unwrap();
-    }
-
-    /// Report only: the post-load decision on made-up image lists (nothing is
-    /// loaded). A foreign image (a vendor framework, a shell plugin's engine) is a Report in a shipped build and a
-    /// STOP in a development build; a load that brought no image of the bundle is a STOP in both; system images and the
-    /// bundle's own are clean in both; an image already loaded before is never foreign.
-    #[test]
-    fn report_only_in_a_shipped_build_stop_in_a_lab_build() {
-        let b = Path::new("/Library/Audio/Plug-Ins/VST3/Some.vst3");
-        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let before = v(&["/usr/lib/libSystem.B.dylib", "/opt/old/libalready.dylib"]);
-        let exe = "/Library/Audio/Plug-Ins/VST3/Some.vst3/Contents/MacOS/Some";
-        let fw = "/Library/Frameworks/Vendor.framework/Versions/A/Vendor";
-        let sys = "/usr/lib/system-math";
-        let after = |xs: &[&str]| [before.clone(), v(xs)].concat();
-        for shipped in [true, false] {
-            let j = |xs: &[&str]| {
-                let after = after(xs);
-                let present = after
-                    .iter()
-                    .any(|i| Path::new(i).starts_with(b) && lexical_segments(i).is_some());
-                judge(&before, &after, b, present, shipped, |image| {
-                    image.starts_with("/usr/lib/")
-                })
-            };
-            assert_eq!(j(&[exe]), Verdict::Clean, "the bundle's own");
-            assert_eq!(j(&[exe, sys]), Verdict::Clean, "and the system's");
-            let foreign = j(&[exe, sys, fw]);
-            if shipped {
-                assert_eq!(
-                    foreign,
-                    Verdict::Report(v(&[fw])),
-                    "shipped: reported, loads"
-                );
-            } else {
-                assert_eq!(foreign, Verdict::Stop(v(&[fw])), "lab: a STOP");
-            }
-            assert!(
-                matches!(j(&[fw]), Verdict::Stop(_)),
-                "no image of the bundle: a STOP in every build"
-            );
-            assert!(
-                matches!(
-                    j(&["/Library/Audio/Plug-Ins/VST3/Some.vst3/../x/y"]),
-                    Verdict::Stop(_)
-                ),
-                "a non-plain path is not inside"
-            );
-        }
-        // This build (a development build: SUMMONER_DEV_PLUGIN_ROOTS compiled in) is never report-only.
-        assert!(!report_only());
-    }
+    use crate::lexpath::{SEP, join_text};
 
     /// The manifest is split on `\n` only. A name ending in `\r` (Finder's `Icon\r`) keeps it; `shasum`'s
     /// escaped form (a leading `\`, `\\` and `\n` in the path) is read; anything else malformed is refused.
@@ -1065,97 +945,6 @@ mod tests {
         }
     }
 
-    /// A pin whose bundle holds `Icon\r` (and names `shasum` escapes) verifies against the
-    /// manifest `shasum -a 256` itself writes, run inside the pin; one changed byte is refused.
-    /// The scratch pin lives in this repo's target.noindex/tmp, never under the real pins.
-    /// Mutation: `mutant_manifest_strips_cr` fails it.
-    #[test]
-    fn a_pin_with_an_icon_cr_file_verifies_against_shasums_own_manifest() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let s = repo.join(format!(
-            "target.noindex/tmp/pin-check-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&s);
-        let stage = s.join("stage");
-        let contents = stage.join("vst3/X.vst3/Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-        std::fs::write(contents.join("Info.plist"), b"<plist/>").unwrap();
-        std::fs::write(contents.join("MacOS/X"), b"exe").unwrap();
-        std::fs::write(stage.join("vst3/X.vst3/Icon\r"), b"").unwrap();
-        std::fs::write(contents.join("back\\slash"), b"b").unwrap();
-        std::fs::write(contents.join("new\nline"), b"n").unwrap();
-        let mut files = Vec::new();
-        files_under(&stage, &stage, &mut files).unwrap();
-        let mut names: Vec<String> = files
-            .iter()
-            .map(|f| format!("./{}", f.to_str().unwrap()))
-            .collect();
-        names.sort();
-        let out = std::process::Command::new("/usr/bin/shasum")
-            .args(["-a", "256"])
-            .args(&names)
-            .current_dir(&stage)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "shasum");
-        let manifest = out.stdout;
-        assert!(
-            manifest.windows(6).any(|w| w == b"Icon\r\n"),
-            "shasum writes the \\r raw"
-        );
-        assert_eq!(
-            manifest.iter().filter(|&&c| c == b'\n').count(),
-            5,
-            "one line per file (the newline name escaped)"
-        );
-        std::fs::write(stage.join("manifest.sha256"), &manifest).unwrap();
-        let pin = s.join(&crate::sha256::hex(&manifest)[..8]);
-        std::fs::rename(&stage, &pin).unwrap();
-        let bundle = pin.join("vst3/X.vst3");
-        assert_eq!(verify_pin(&pin, &bundle), Ok(()));
-        let icon = bundle.join("Icon\r");
-        std::fs::write(&icon, b"x").unwrap();
-        assert_eq!(verify_pin(&pin, &bundle), Err(Refusal::PinMismatch(icon)));
-        std::fs::remove_dir_all(&s).unwrap();
-    }
-
-    #[test]
-    fn lexical_refusals_touch_nothing() {
-        for p in [
-            "relative/x.component",
-            "/a/./b.component",
-            "/a/../b.component",
-            "/a//b.component",
-            "/a/b.component/",
-        ] {
-            assert_eq!(lexical_segments(p), None, "{p}");
-        }
-        assert_eq!(
-            lexical_segments("/a/b.component"),
-            Some(vec!["a", "b.component"])
-        );
-    }
-
-    /// The fence is lexical and decides alone: a repo outside it has no build roots, one under it has both.
-    /// Mutant: `mutant_dev_roots_unfenced` turns it red.
-    #[test]
-    fn a_root_outside_the_dev_fence_is_no_root() {
-        for f in [Format::Au, Format::Vst3] {
-            assert_eq!(allowed_root_in("/dev/fence", "/elsewhere/repo", f), None);
-            assert_eq!(allowed_root_in("/dev/fence", "/dev/fenced/repo", f), None);
-            assert_eq!(allowed_root_in("/dev/fence", "/dev", f), None);
-            assert_eq!(
-                allowed_root_in("/dev/fence", "/dev/fence/repo", f),
-                Some(PathBuf::from(format!(
-                    "/dev/fence/repo/target.noindex/plugins/{}",
-                    f.dir()
-                )))
-            );
-            assert_eq!(allowed_root_in("dev/fence", "/dev/fence/repo", f), None);
-        }
-    }
-
     #[test]
     fn the_roots_are_this_repos_and_under_the_lab() {
         // The tests are built with SUMMONER_DEV_PLUGIN_ROOTS set.
@@ -1170,7 +959,8 @@ mod tests {
     #[test]
     fn a_plugin_root_is_exactly_a_pin_and_admits_only_its_vst3_bundles() {
         let lab = dev_fence().expect("the tests are built with SUMMONER_DEV_PLUGIN_ROOTS");
-        let pins = format!("{lab}/bin/test-plugins");
+        let pins = join_text(lab, &["bin", "test-plugins"]);
+        let j = |rest: &[&str]| join_text(&pins, rest);
         // The pins root must exist for the lstat walk's row below (`00000000`); a fresh clone has no pins yet, so
         // the test makes the empty root itself, independent of test order.
         std::fs::create_dir_all(&pins).expect("the lab's pins root");
@@ -1179,31 +969,43 @@ mod tests {
             assert!(e.as_str().contains(why), "{v}: {e}");
         };
         refused("bin/test-plugins/a1e8e94a", "not absolute");
-        refused(&format!("{pins}/../test-plugins/a1e8e94a"), "not plain");
-        refused(&format!("{pins}/a1e8e94a/"), "not plain");
-        refused(&format!("{lab}/bin"), "outside the lab's pins");
-        refused(&format!("{pins}/A1E8E94A"), "outside the lab's pins");
-        refused(&format!("{pins}/a1e8e94"), "outside the lab's pins");
+        refused(&j(&["..", "test-plugins", "a1e8e94a"]), "not plain");
+        refused(&j(&["a1e8e94a", ""]), "not plain");
+        refused(&join_text(lab, &["bin"]), "outside the lab's pins");
+        refused(&j(&["A1E8E94A"]), "outside the lab's pins");
+        refused(&j(&["a1e8e94"]), "outside the lab's pins");
         refused(
-            &format!("{lab}/elsewhere/tmp/bin/test-plugins/a1e8e94a"),
+            &join_text(
+                lab,
+                &["elsewhere", "tmp", "bin", "test-plugins", "a1e8e94a"],
+            ),
             "outside the lab's pins",
         );
-        refused(&format!("{pins}/a1e8e94a/vst3"), "outside the lab's pins");
+        refused(&j(&["a1e8e94a", "vst3"]), "outside the lab's pins");
         // Lexically a pin, but not there: the lstat walk refuses it (the pins root itself exists).
-        refused(&format!("{pins}/00000000"), "/00000000");
+        refused(&j(&["00000000"]), &format!("{SEP}00000000"));
         // Lexical admission, with no syscall (a root value made by hand, as `check` would accept it).
         let root = PluginRoot {
-            path: PathBuf::from(format!("{pins}/a1e8e94a")),
+            path: PathBuf::from(j(&["a1e8e94a"])),
         };
-        root.admits(format!("{pins}/a1e8e94a/vst3/summoner-lab-gain.vst3"))
+        root.admits(j(&["a1e8e94a", "vst3", "summoner-lab-gain.vst3"]))
             .unwrap();
         for f in [
-            format!("{pins}/a1e8e94a/au/summoner-lab-gain.component"),
-            format!("{pins}/a1e8e94a/vst3/x/summoner-lab-gain.vst3"),
-            format!("{pins}/a1e8e94a/vst3/.vst3"),
-            format!("{pins}/a1e8e94a/vst3/summoner-lab-gain.vst"),
-            format!("{pins}/bbf2293c/vst3/summoner-lab-gain.vst3"),
-            format!("{lab}/another-repo/target.noindex/plugins/vst3/summoner-lab-gain.vst3"),
+            j(&["a1e8e94a", "au", "summoner-lab-gain.component"]),
+            j(&["a1e8e94a", "vst3", "x", "summoner-lab-gain.vst3"]),
+            j(&["a1e8e94a", "vst3", ".vst3"]),
+            j(&["a1e8e94a", "vst3", "summoner-lab-gain.vst"]),
+            j(&["bbf2293c", "vst3", "summoner-lab-gain.vst3"]),
+            join_text(
+                lab,
+                &[
+                    "another-repo",
+                    "target.noindex",
+                    "plugins",
+                    "vst3",
+                    "summoner-lab-gain.vst3",
+                ],
+            ),
         ] {
             let e = root.admits(&f).unwrap_err();
             assert!(
@@ -1212,38 +1014,18 @@ mod tests {
             );
         }
         assert!(
-            root.admits(format!("{pins}/a1e8e94a/vst3/../vst3/g.vst3"))
+            root.admits(j(&["a1e8e94a", "vst3", "..", "vst3", "g.vst3"]))
                 .unwrap_err()
                 .as_str()
                 .contains("not plain")
         );
     }
-
-    #[test]
-    fn outside_the_root_is_refused_lexically() {
-        let fence = dev_fence().expect("the tests are built with SUMMONER_DEV_PLUGIN_ROOTS");
-        let home = Path::new(fence).parent().unwrap().display().to_string();
-        for p in [
-            format!("{home}/Library/Audio/Plug-Ins/Components/Any.component"),
-            "/Library/Audio/Plug-Ins/Components/Any.component".into(),
-            "/System/Library/Components/Any.component".into(),
-        ] {
-            assert_eq!(
-                Bundle::check_dev(Path::new(&p), Format::Au).unwrap_err(),
-                Refusal::OutsideRoot,
-                "{p}"
-            );
-        }
-        let au = allowed_root(Format::Au).unwrap();
-        let climb = format!("{}/../../../x.component", au.display());
-        assert_eq!(
-            Bundle::check_dev(Path::new(&climb), Format::Au).unwrap_err(),
-            Refusal::NotLexical
-        );
-        let wrong_ext = format!("{}/x.vst3", au.display());
-        assert_eq!(
-            Bundle::check_dev(Path::new(&wrong_ext), Format::Au).unwrap_err(),
-            Refusal::OutsideRoot
-        );
-    }
 }
+
+// The tests with an OS's own fixtures (paths, the system's folders and images), one file per OS.
+#[cfg(all(test, target_os = "macos"))]
+mod tests_macos;
+#[cfg(all(test, unix))]
+mod tests_unix;
+#[cfg(all(test, windows))]
+mod tests_windows;

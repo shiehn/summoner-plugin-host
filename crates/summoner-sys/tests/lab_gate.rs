@@ -10,7 +10,8 @@
 
 // The lab gate's tests: under the release policy (`release-loading`) `Bundle::check` is that policy instead, judged
 // by release_loading.rs.
-#![cfg(not(feature = "release-loading"))]
+// unix only: the fixtures are symbolic links and the recorder an injected dylib (Windows: windows_gate_links.rs).
+#![cfg(all(unix, not(feature = "release-loading")))]
 #[path = "../../../testkit/plugins/lab_plugins.rs"]
 mod lab_plugins;
 use std::path::{Path, PathBuf};

@@ -9,6 +9,10 @@ use linux as os;
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as os;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Image {
