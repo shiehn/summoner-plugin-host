@@ -2,6 +2,9 @@
 //! (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). The host program's orphan rule on Windows: the supervisor spawns it into
 //! such a job and holds the job's only handle, so the supervisor's death ends the job and the host with it. A host
 //! outside such a job (started by hand) could outlive its parent: it refuses to run.
+//!
+//! A deliberately Windows-only API: job objects have no unix counterpart (there the host watches its parent's exit
+//! instead), so this module exists only on Windows and is not part of the macOS or Linux public surface.
 use std::io;
 use windows_sys::Win32::System::JobObjects::{
     IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,

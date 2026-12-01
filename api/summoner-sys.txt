@@ -2,6 +2,7 @@
 # Regenerate: tools/public-api.py gen summoner-sys; check: tools/public-api.py check.
 #[non_exhaustive] pub enum summoner_sys::bundle::Format
 #[non_exhaustive] pub enum summoner_sys::bundle::Refusal
+#[non_exhaustive] pub enum summoner_sys::crash::Fatal
 #[non_exhaustive] pub enum summoner_sys::qos::Qos
 impl !core::marker::Send for summoner_sys::workgroup::JoinToken
 impl !core::marker::Sync for summoner_sys::workgroup::JoinToken
@@ -11,20 +12,24 @@ impl core::clone::Clone for summoner_sys::bundle::Bundle
 impl core::clone::Clone for summoner_sys::bundle::Format
 impl core::clone::Clone for summoner_sys::bundle::PluginRoot
 impl core::clone::Clone for summoner_sys::bundle::Refusal
+impl core::clone::Clone for summoner_sys::crash::Fatal
 impl core::clone::Clone for summoner_sys::images::ForeignImages
 impl core::clone::Clone for summoner_sys::qos::Qos
 impl core::clone::Clone for summoner_sys::workgroup::Workgroup
 impl core::clone::TrivialClone for summoner_sys::alloc_count::Counter
 impl core::clone::TrivialClone for summoner_sys::bundle::Format
+impl core::clone::TrivialClone for summoner_sys::crash::Fatal
 impl core::clone::TrivialClone for summoner_sys::qos::Qos
 impl core::cmp::Eq for summoner_sys::Error
 impl core::cmp::Eq for summoner_sys::bundle::Format
 impl core::cmp::Eq for summoner_sys::bundle::Refusal
+impl core::cmp::Eq for summoner_sys::crash::Fatal
 impl core::cmp::Eq for summoner_sys::images::ForeignImages
 impl core::cmp::Eq for summoner_sys::qos::Qos
 impl core::cmp::PartialEq for summoner_sys::Error
 impl core::cmp::PartialEq for summoner_sys::bundle::Format
 impl core::cmp::PartialEq for summoner_sys::bundle::Refusal
+impl core::cmp::PartialEq for summoner_sys::crash::Fatal
 impl core::cmp::PartialEq for summoner_sys::images::ForeignImages
 impl core::cmp::PartialEq for summoner_sys::qos::Qos
 impl core::convert::From<&str> for summoner_sys::Error
@@ -37,6 +42,7 @@ impl core::fmt::Debug for summoner_sys::bundle::Bundle
 impl core::fmt::Debug for summoner_sys::bundle::Format
 impl core::fmt::Debug for summoner_sys::bundle::PluginRoot
 impl core::fmt::Debug for summoner_sys::bundle::Refusal
+impl core::fmt::Debug for summoner_sys::crash::Fatal
 impl core::fmt::Debug for summoner_sys::images::ForeignImages
 impl core::fmt::Debug for summoner_sys::qos::Qos
 impl core::fmt::Debug for summoner_sys::workgroup::JoinToken
@@ -46,6 +52,7 @@ impl core::fmt::Display for summoner_sys::bundle::Refusal
 impl core::fmt::Display for summoner_sys::images::ForeignImages
 impl core::marker::Copy for summoner_sys::alloc_count::Counter
 impl core::marker::Copy for summoner_sys::bundle::Format
+impl core::marker::Copy for summoner_sys::crash::Fatal
 impl core::marker::Copy for summoner_sys::qos::Qos
 impl core::marker::Send for summoner_sys::Error
 impl core::marker::Send for summoner_sys::alloc_count::Counter
@@ -54,6 +61,7 @@ impl core::marker::Send for summoner_sys::bundle::Format
 impl core::marker::Send for summoner_sys::bundle::LoadCheck
 impl core::marker::Send for summoner_sys::bundle::PluginRoot
 impl core::marker::Send for summoner_sys::bundle::Refusal
+impl core::marker::Send for summoner_sys::crash::Fatal
 impl core::marker::Send for summoner_sys::exit_watch::ExitWatch
 impl core::marker::Send for summoner_sys::images::ForeignImages
 impl core::marker::Send for summoner_sys::qos::Qos
@@ -65,6 +73,7 @@ impl core::marker::Sync for summoner_sys::bundle::Format
 impl core::marker::Sync for summoner_sys::bundle::LoadCheck
 impl core::marker::Sync for summoner_sys::bundle::PluginRoot
 impl core::marker::Sync for summoner_sys::bundle::Refusal
+impl core::marker::Sync for summoner_sys::crash::Fatal
 impl core::marker::Sync for summoner_sys::exit_watch::ExitWatch
 impl core::marker::Sync for summoner_sys::images::ForeignImages
 impl core::marker::Sync for summoner_sys::qos::Qos
@@ -98,9 +107,11 @@ pub fn summoner_sys::bundle::process_images_clean() -> core::result::Result<(), 
 pub fn summoner_sys::bundle::shipped_build() -> bool
 pub fn summoner_sys::bundle::stops() -> u64
 pub fn summoner_sys::crash::clear_breadcrumb()
+pub fn summoner_sys::crash::fatal_on_escape<R>(f: impl core::ops::function::FnOnce() -> R) -> R
 pub fn summoner_sys::crash::install(log_dir: &std::path::Path) -> core::result::Result<(), summoner_sys::Error>
 pub fn summoner_sys::crash::install_to_stderr()
 pub fn summoner_sys::crash::raise_segv() -> never
+pub fn summoner_sys::crash::record_fatal(reason: summoner_sys::crash::Fatal, message: &str)
 pub fn summoner_sys::crash::set_breadcrumb(op: &str, detail: &str)
 pub fn summoner_sys::crash::set_diag_file(path: &std::path::Path)
 pub fn summoner_sys::crash::set_diag_seq_source(f: fn() -> u64)
@@ -152,6 +163,8 @@ pub variant summoner_sys::bundle::Refusal::NotLexical
 pub variant summoner_sys::bundle::Refusal::OutsideRoot
 pub variant summoner_sys::bundle::Refusal::PinMismatch(std::path::PathBuf)
 pub variant summoner_sys::bundle::Refusal::Symlink(std::path::PathBuf)
+pub variant summoner_sys::crash::Fatal::Abort
+pub variant summoner_sys::crash::Fatal::Panic
 pub variant summoner_sys::qos::Qos::Background
 pub variant summoner_sys::qos::Qos::Default
 pub variant summoner_sys::qos::Qos::Other(u32)

@@ -1,4 +1,9 @@
-//! The fatal-signal handler and the plugin breadcrumb (a crash is attributed to the plugin op in flight).
+//! The fatal-fault handler and the plugin breadcrumb (a crash is attributed to the plugin op in flight).
+//!
+//! One log format and one breadcrumb, two bodies: on unix a signal handler (`crash/unix.rs`, with the per-OS alternate
+//! stack in `crash/linux.rs` and `crash/macos.rs`), on Windows a vectored exception filter plus a panic hook
+//! (`crash/windows.rs`), which writes the same record with the exception's name and code on the `Signal:` line. The
+//! signal-handling notes below are the unix body's.
 //!
 //! The file and its lines are the crash-log format the app reads:
 //!
@@ -174,8 +179,9 @@ fn breadcrumb_line(out: &mut Line<288>) {
         .bytes(b"\n");
 }
 
-/// Installs the handler for SIGSEGV, SIGBUS, SIGABRT, SIGFPE and SIGILL, logging into `log_dir` (normally
-/// `$HOME/Library/Logs`, or `/tmp` without a HOME). The directory is not created: if it is missing, the log
+/// Installs the handler (unix: SIGSEGV, SIGBUS, SIGABRT, SIGFPE and SIGILL; Windows: fatal exceptions and uncaught
+/// panics), logging into `log_dir`, which the caller chooses (for example `$HOME/Library/Logs` on macOS, the user's
+/// local application data on Windows, `/tmp` without a home). The directory is not created: if it is missing, the log
 /// goes to stderr. Call once, at start, before any thread that hosts a plugin.
 /// `Err` (nothing installed) when `log_dir` does not fit the handler's buffer (longer than 512 bytes: never
 /// truncated), or when this process's log file already exists as anything but a plain regular file with one link (as

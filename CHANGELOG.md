@@ -20,6 +20,14 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
 - `summoner_sys::vst3::Error::Unsupported`, on every platform.
 - `summoner_sys::images::try_loaded`: the loaded images, or the error that kept them from being observed.
 - Linux CI tests the host program and `summoner-sys` (without lab plugins).
+- Windows (x86-64): `summoner-sys` builds and its tests pass natively. The crash log keeps its format through a
+  vectored exception filter and a panic hook; process exits are watched through a process handle; the plugin gate
+  takes drive paths (`C:\...`, `\` only; no verbatim, UNC, device or reserved names), treats junctions as links and
+  checks a file's hard-link count through its handle; loaded modules are named by the file actually mapped. The
+  thread QoS class answers a typed `Unsupported` on Windows.
+- `summoner_sys::crash::Fatal`, `crash::record_fatal` and `crash::fatal_on_escape`, on every platform (on unix
+  `record_fatal` writes nothing and `fatal_on_escape` only runs its closure).
+- `summoner_sys::job` (Windows only, deliberately): `in_kill_on_close_job`, the host program's orphan rule there.
 
 ### Changed (breaking, on macOS)
 

@@ -13,7 +13,6 @@ summoner-proto.workspace = true
 # The prefault helpers (`runecraft_rt::os::prefaulted` and its spare-page helper): runecraft-rt's.
 libc = "0.2"
 
-
 # Windows: the crash filter, process facts and the kill-on-close job (bindings only, already in Cargo.lock).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
