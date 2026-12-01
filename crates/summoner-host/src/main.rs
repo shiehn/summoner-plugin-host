@@ -305,12 +305,15 @@ pub(crate) fn arm_thread() {
             .name()
             .unwrap_or("unnamed")
             .to_string();
+        // One write per line: threads arm at the same moment, and an O_APPEND write of a short buffer lands whole,
+        // where `writeln!` on an unbuffered file may split a line into several writes that interleave.
+        let line = format!("{name} {bytes}\n");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
         {
-            let _ = writeln!(file, "{name} {bytes}");
+            let _ = file.write_all(line.as_bytes());
         }
     }
     #[cfg(not(feature = "test-hooks"))]
