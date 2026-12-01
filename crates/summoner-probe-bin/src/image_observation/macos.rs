@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 /// own image before trusting either the pre-scan or post-scan observation.
 pub(crate) fn loaded() -> io::Result<Vec<PathBuf>> {
     let executable = std::env::current_exe()?;
-    require_executable(&executable, summoner_sys::images::loaded())
+    require_executable(&executable, summoner_sys::images::try_loaded()?)
 }
 
 fn require_executable(executable: &Path, images: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {

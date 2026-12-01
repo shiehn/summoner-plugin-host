@@ -164,6 +164,8 @@ struct RawBlock {
 const OK: i32 = 0;
 const THREW: i32 = 2;
 const REFUSED: i32 = 3;
+/// `SUMMONER_VST3_UNSUPPORTED` (summoner_vst3_shim.h): the platform cannot load this module.
+const UNSUPPORTED: i32 = 4;
 
 /// The shim's ABI number this extern block was written for: `SUMMONER_VST3_SHIM_ABI` in summoner_vst3_shim.h.
 const SHIM_ABI: i32 = 4;
@@ -271,15 +273,15 @@ pub enum Error {
     Refused,
     /// A C++ exception escaped the plugin and was caught at the boundary.
     Threw,
-    /// This platform does not implement the requested capability.
-    #[cfg(target_os = "linux")]
+    /// This platform cannot do what was asked (a module format it cannot load, an editor on a headless platform).
     Unsupported,
 }
 
-/// Linux-specific VST3 executable qualification.
-#[cfg(target_os = "linux")]
-pub mod os {
-    pub use super::platform::check_elf;
+/// Checks a bundle's executable before anything of it is loaded: on Linux `Contents/x86_64-linux/<name>.so` must be a
+/// little-endian x86-64 ELF shared object. On macOS a typed `Unsupported` (the probe checks a bundle's Mach-O slices
+/// itself). The bundle has passed the bundle gate.
+pub fn check_executable(bundle: &crate::bundle::Bundle) -> std::io::Result<()> {
+    platform::check_executable(bundle)
 }
 
 fn check(rc: i32) -> Result<(), Error> {
@@ -287,7 +289,8 @@ fn check(rc: i32) -> Result<(), Error> {
         OK => Ok(()),
         THREW => Err(Error::Threw),
         REFUSED => Err(Error::Refused),
-        _ => Err(platform::other_status(rc)),
+        UNSUPPORTED => Err(Error::Unsupported),
+        _ => Err(Error::Failed(String::new())),
     }
 }
 

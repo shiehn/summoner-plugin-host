@@ -29,7 +29,7 @@ pub(super) fn check_arch(bundle: &Bundle) -> Result<(), (Reason, String)> {
     if bundle.format() != Format::Vst3 {
         return Err((Reason::NotFound, unsupported_au().to_string()));
     }
-    summoner_sys::vst3::os::check_elf(bundle).map_err(|error| match error.kind() {
+    summoner_sys::vst3::check_executable(bundle).map_err(|error| match error.kind() {
         io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => {
             (Reason::Arch, error.to_string())
         }

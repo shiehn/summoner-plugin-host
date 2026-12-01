@@ -763,8 +763,11 @@ pub fn process_images_clean() -> Result<(), crate::images::ForeignImages> {
         .into_iter()
         .filter_map(allowed_root)
         .chain(pinned_root())
+        .map(|root| crate::images::as_reported(&root))
         .collect();
-    let plugins = allowed_root(Format::Au).and_then(|r| r.parent().map(Path::to_path_buf));
+    let plugins = allowed_root(Format::Au)
+        .and_then(|r| r.parent().map(Path::to_path_buf))
+        .map(|dir| crate::images::as_reported(&dir));
     let inserted = crate::images::recorder_paths();
     let recorder = |img: &str| {
         let p = Path::new(img);
@@ -846,7 +849,7 @@ impl LoadCheck {
                     judge(
                         &before_paths,
                         &after_paths,
-                        &b.path,
+                        &crate::images::as_reported(&b.path),
                         has_executable,
                         report_only(),
                         |name| {

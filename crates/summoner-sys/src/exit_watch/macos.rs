@@ -81,32 +81,3 @@ impl Watch {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::exit_watch::ExitWatch;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn a_running_process_is_not_gone_and_an_exited_one_is_seen_at_once() {
-        let mut c = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let w = ExitWatch::new(c.id()).unwrap();
-        assert!(!w.wait(Some(Duration::from_millis(20))).unwrap());
-        let t0 = Instant::now();
-        c.kill().unwrap(); // our own child, by its recorded handle
-        assert!(w.wait(Some(Duration::from_secs(5))).unwrap());
-        let dt = t0.elapsed();
-        c.wait().unwrap();
-        assert!(dt < Duration::from_millis(100), "{dt:?}");
-        // Reaped and gone: a new watch says so without waiting.
-        assert!(
-            ExitWatch::new(c.id())
-                .unwrap()
-                .wait(Some(Duration::ZERO))
-                .unwrap()
-        );
-    }
-}

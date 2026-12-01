@@ -1,6 +1,5 @@
-//! dyld's list of the images loaded into this process (`_dyld_image_count`, `_dyld_get_image_name`): what
-//! [`crate::bundle::LoadCheck`] compares before and after a bundle's load, and what the tests read to prove no
-//! non-lab bundle was loaded.
+//! dyld's list of the images loaded into this process (`_dyld_image_count`, `_dyld_get_image_name`): macOS's body of
+//! the loaded-image list that [`crate::bundle::LoadCheck`] compares before and after a bundle's load.
 use std::ffi::{CStr, c_char};
 
 unsafe extern "C" {
@@ -9,7 +8,7 @@ unsafe extern "C" {
 }
 
 /// The paths of every loaded image, in dyld's order. An index that another thread's unload emptied is skipped.
-pub fn images() -> Vec<String> {
+pub(super) fn images() -> Vec<String> {
     // SAFETY: no arguments; dyld's own count, read at once.
     let n = unsafe { _dyld_image_count() };
     let mut out = Vec::with_capacity(n as usize);

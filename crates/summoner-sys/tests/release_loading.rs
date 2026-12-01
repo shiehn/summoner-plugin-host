@@ -106,9 +106,13 @@ fn a_copy_outside_c1s_roots_loads_clean() {
     let m = summoner_sys::vst3::Module::open(&b).expect("the copy opens");
     assert!(!m.classes().is_empty(), "the gain's factory lists a class");
     assert_eq!(summoner_sys::bundle::stops(), 0);
-    let images = summoner_sys::dyld::images();
+    let images = summoner_sys::images::try_loaded().expect("observe the loaded images");
+    // dyld reports the path the image was loaded from; Linux reports the canonical one.
+    let canonical = std::fs::canonicalize(&vst3).unwrap();
     assert!(
-        images.iter().any(|i| Path::new(i).starts_with(&vst3)),
+        images
+            .iter()
+            .any(|i| i.starts_with(&vst3) || i.starts_with(&canonical)),
         "the copy's executable is loaded: {images:?}"
     );
 }

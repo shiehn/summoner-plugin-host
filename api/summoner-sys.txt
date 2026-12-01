@@ -104,12 +104,11 @@ pub fn summoner_sys::crash::raise_segv() -> never
 pub fn summoner_sys::crash::set_breadcrumb(op: &str, detail: &str)
 pub fn summoner_sys::crash::set_diag_file(path: &std::path::Path)
 pub fn summoner_sys::crash::set_diag_seq_source(f: fn() -> u64)
-pub fn summoner_sys::dyld::images() -> alloc::vec::Vec<alloc::string::String>
 pub fn summoner_sys::exit_watch::ExitWatch::new(pid: u32) -> core::io::error::Result<summoner_sys::exit_watch::ExitWatch>
 pub fn summoner_sys::exit_watch::ExitWatch::wait(&self, timeout: core::option::Option<core::time::Duration>) -> core::io::error::Result<bool>
 pub fn summoner_sys::images::ForeignImages::is_empty(&self) -> bool
 pub fn summoner_sys::images::is_system_image(p: &std::path::Path) -> bool
-pub fn summoner_sys::images::loaded() -> alloc::vec::Vec<std::path::PathBuf>
+pub fn summoner_sys::images::try_loaded() -> core::io::error::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub fn summoner_sys::num::strtof_strict(s: &[u8]) -> core::option::Option<f32>
 pub fn summoner_sys::proc_exit::exit_now(code: i32) -> never
 pub fn summoner_sys::proc_exit::set_pre_exit(f: fn())
@@ -128,7 +127,6 @@ pub fn summoner_sys::workgroup::deallocate_port(port: u32) -> core::result::Resu
 pub mod summoner_sys::alloc_count
 pub mod summoner_sys::bundle
 pub mod summoner_sys::crash
-pub mod summoner_sys::dyld
 pub mod summoner_sys::exit_watch
 pub mod summoner_sys::images
 pub mod summoner_sys::num

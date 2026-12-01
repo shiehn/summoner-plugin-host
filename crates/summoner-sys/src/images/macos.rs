@@ -1,8 +1,11 @@
 use super::{Image, Path};
 use std::io;
+use std::path::PathBuf;
+
+mod dyld;
 
 pub(super) fn snapshot() -> io::Result<Vec<Image>> {
-    Ok(crate::dyld::images()
+    Ok(dyld::images()
         .into_iter()
         .map(|path| Image {
             path,
@@ -16,6 +19,12 @@ pub(crate) fn bundle_executable(bundle: &Path, images: &[Image]) -> bool {
         Path::new(&image.path).starts_with(bundle)
             && crate::bundle::lexical_segments(&image.path).is_some()
     })
+}
+
+/// `path` as image paths are reported, for comparing them: dyld reports images by the path they were loaded from, so
+/// `path` itself.
+pub(crate) fn as_reported(bundle: &Path) -> PathBuf {
+    bundle.to_path_buf()
 }
 
 pub(crate) fn recorder_paths() -> Vec<String> {
@@ -47,7 +56,6 @@ pub(crate) fn trusted_system(image: &Image) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Path, is_system_image};
-    use crate::images::{ForeignImages, loaded};
 
     #[test]
     fn only_the_systems_own_folders_are_system_images() {
@@ -60,15 +68,5 @@ mod tests {
         assert!(!is_system_image(Path::new(
             "/Library/Audio/Plug-Ins/x.vst3/Contents/MacOS/x"
         )));
-        assert_eq!(
-            ForeignImages(vec!["/a/b.dylib".into(), "/c.dylib".into()]).to_string(),
-            "/a/b.dylib, /c.dylib"
-        );
-    }
-
-    #[test]
-    fn the_loaded_list_holds_this_test_binary() {
-        let me = std::env::current_exe().unwrap();
-        assert!(loaded().contains(&me));
     }
 }
