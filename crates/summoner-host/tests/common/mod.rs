@@ -706,3 +706,42 @@ pub fn sigkill(pid: u32) -> bool {
         .status()
         .is_ok_and(|s| s.success())
 }
+
+/// The crash handler's alternate stack on Linux, in bytes, as `summoner_sys::crash` sizes it: two kernel signal frames
+/// at this CPU's `AT_MINSIGSTKSZ` plus 16 KiB for the handler, at least 64 KiB, in whole pages. Read from
+/// `/proc/self/auxv` (pairs of native 64-bit words; a key the kernel does not report reads as 0, as `getauxval` gives).
+#[cfg(target_os = "linux")]
+pub fn handler_stack_bytes() -> usize {
+    const AT_PAGESZ: u64 = 6;
+    const AT_MINSIGSTKSZ: u64 = 51;
+    let auxv = std::fs::read("/proc/self/auxv").expect("/proc/self/auxv");
+    let words: Vec<u64> = auxv
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|w| u64::from_ne_bytes(*w))
+        .collect();
+    let get = |key: u64| {
+        words
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .find(|[k, _]| *k == key)
+            .map_or(0, |[_, v]| *v as usize)
+    };
+    let page = get(AT_PAGESZ).max(1);
+    (64 * 1024usize)
+        .max(2 * get(AT_MINSIGSTKSZ) + 16 * 1024)
+        .div_ceil(page)
+        * page
+}
+
+/// The `--test-alt-stack-log` file's lines: each thread's name and its handler stack bytes, as it armed.
+pub fn armed_threads(text: &str) -> Vec<(&str, usize)> {
+    text.lines()
+        .map(|line| {
+            let (name, bytes) = line.rsplit_once(' ').expect("<name> <bytes>");
+            (name, bytes.parse().expect("bytes"))
+        })
+        .collect()
+}

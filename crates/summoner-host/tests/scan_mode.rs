@@ -274,6 +274,45 @@ fn hello_scan_scanned_shutdown_for_the_lab_gain_vst3_and_au() {
     }
 }
 
+/// The scan child's threads arm the crash handler's stack: with `--test-alt-stack-log`, the orphan watch and the step
+/// deadline (started by the scan's first step) each log exactly the size the handler needs here. The scanned path does
+/// not exist: the step runs and fails, which is all the deadline thread needs. Linux only, as the live child's test
+/// (`reader_edges.rs`).
+#[cfg(all(target_os = "linux", feature = "test-hooks"))]
+#[test]
+fn the_scan_childs_threads_are_armed_with_the_handlers_stack() {
+    let log = repo().join("target.noindex/scan-mode-alt-stack.txt");
+    let _ = std::fs::remove_file(&log);
+    let mut c = ScanChild::spawn(
+        "alt-stack",
+        &["--test-alt-stack-log", log.to_str().unwrap()],
+        false,
+    );
+    let _ = c.hello();
+    let f = c
+        .scan(7, ScanFormat::Vst3, "/nonexistent/summoner-absent.vst3")
+        .expect("scanned");
+    assert_eq!(f.header.kind, kind::SCANNED);
+    c.send(kind::SHUTDOWN, 8, &serde_json::json!({}));
+    assert!(
+        c.reply(8, Duration::from_secs(5)).is_some(),
+        "shutdown's reply"
+    );
+    assert_eq!(c.exit(), runecraft_ipc::process::ChildExit::Exited(0));
+    let text = std::fs::read_to_string(&log).expect("the threads logged their arming");
+    let armed = armed_threads(&text);
+    for thread in ["hc-orphan", "hc-scan-deadline"] {
+        assert!(
+            armed.iter().any(|(name, _)| *name == thread),
+            "{thread} armed: {text}"
+        );
+    }
+    let wanted = handler_stack_bytes();
+    for (name, bytes) in &armed {
+        assert_eq!(*bytes, wanted, "{name}'s handler stack: {text}");
+    }
+}
+
 #[test]
 fn one_scan_per_process_and_no_live_kinds() {
     if lab_plugins::absent("one_scan_per_process_and_no_live_kinds") {

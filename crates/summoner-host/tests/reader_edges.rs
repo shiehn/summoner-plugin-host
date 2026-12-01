@@ -725,9 +725,10 @@ fn hello_and_chain_prepared_report_the_wired_memory() {
     assert_eq!(p.unwired_bytes, Some(0), "{p:?}");
 }
 
-/// Every host thread arms the crash handler's stack, the chain thread included: with `--test-alt-stack-log`, each
-/// appends its name and its handler stack bytes as it arms. Linux only: there the stack is mapped per thread (macOS
-/// keeps std's 128 KiB). `--cfg mutant_chain_unarmed` must fail this.
+/// Every host thread of the live child arms the crash handler's stack, the chain thread included: with
+/// `--test-alt-stack-log`, each appends its name and its handler stack bytes as it arms, and each has exactly the size
+/// the handler needs here (`handler_stack_bytes`). The scan child's threads: `scan_mode.rs`. Linux only: there the
+/// stack is mapped per thread (macOS keeps std's 128 KiB). `--cfg mutant_chain_unarmed` must fail this.
 #[cfg(all(target_os = "linux", feature = "test-hooks"))]
 #[test]
 fn every_host_thread_is_armed_with_the_handlers_stack() {
@@ -739,30 +740,24 @@ fn every_host_thread_is_armed_with_the_handlers_stack() {
     );
     assert!(c.load(41, Some), "an empty chain loads");
     let text = std::fs::read_to_string(&log).expect("the threads logged their arming");
-    let armed: Vec<(&str, usize)> = text
-        .lines()
-        .map(|line| {
-            let (name, bytes) = line.rsplit_once(' ').expect("<name> <bytes>");
-            (name, bytes.parse().expect("bytes"))
-        })
-        .collect();
-    for thread in ["hc-read", "hc-chain-41"] {
+    let armed = armed_threads(&text);
+    for thread in ["hc-orphan", "hc-read", "hc-chain-41"] {
         assert!(
             armed.iter().any(|(name, _)| *name == thread),
             "{thread} armed: {text}"
         );
     }
+    let wanted = handler_stack_bytes();
     for (name, bytes) in &armed {
-        assert!(
-            *bytes >= 64 * 1024,
-            "{name} armed with {bytes} bytes: {text}"
-        );
+        assert_eq!(*bytes, wanted, "{name}'s handler stack: {text}");
     }
 }
 
 /// A fault inside the handler on a chain thread (`--test-chain-nested-fault`: the chain thread, once armed, takes a
 /// SIGSEGV whose handler then raises SIGBUS while it logs) ends the child by the second signal, with one crash log.
-/// Linux only (a chain thread's own stack is std's there, which one kernel signal frame can fill).
+/// A death-path check: it proves the nested fault ends the child as documented on an armed chain thread; it proves the
+/// stack's size only on a CPU whose signal frames outgrow std's stack (AMX). The size itself is
+/// `every_host_thread_is_armed_with_the_handlers_stack`'s. Linux only.
 #[cfg(all(target_os = "linux", feature = "test-hooks"))]
 #[test]
 fn a_nested_fault_on_a_chain_thread_dies_of_the_second_signal_with_one_log() {
@@ -777,10 +772,10 @@ fn a_nested_fault_on_a_chain_thread_dies_of_the_second_signal_with_one_log() {
         &[],
     );
     let _region = c.send_load(42, Some, &[]);
-    const SIGBUS: i32 = 7; // x86-64 Linux
+    // SIGBUS is 7 on every Linux this runs on (x86-64 and aarch64 alike; the test crate takes no libc).
     assert_eq!(
         c.exit(),
-        runecraft_ipc::process::ChildExit::Signaled(SIGBUS),
+        runecraft_ipc::process::ChildExit::Signaled(7),
         "died of the second signal"
     );
     let log = std::fs::read_to_string(logs.join(summoner_proto::host_names::crash_log_name(c.pid)))

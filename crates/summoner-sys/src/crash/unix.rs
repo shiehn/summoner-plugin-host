@@ -236,7 +236,7 @@ pub(super) fn lab_nested_fault() -> ! {
 
 pub(super) fn arm() {
     prime();
-    let _ = alt_stack::ensure();
+    let _ = alt_stack::ensure_for_process();
     for sig in SIGNALS {
         // SAFETY: an all-zero sigaction is a valid starting value (no flags, empty mask) that is filled in before use;
         // `handler` is an `extern "C" fn(c_int)`, the shape sa_sigaction takes without SA_SIGINFO.
@@ -366,7 +366,9 @@ mod tests {
 
     /// The nested fault of [`a_fault_inside_the_handler_dies_at_once_with_one_log`], on a thread the test spawns and
     /// arms with [`arm_this_thread`] (as the host arms its chain threads): it too dies of the second signal with one
-    /// log. Linux only: there a spawned thread's own stack is std's, which one kernel signal frame can fill.
+    /// log. A death-path check: it proves the size of the stack only on a CPU whose signal frames outgrow std's (AMX);
+    /// the size itself is `alt_stack::tests`'. Linux only: there a spawned thread's own stack is std's, which one
+    /// kernel signal frame can fill.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_fault_inside_the_handler_on_an_armed_spawned_thread_dies_of_the_second_signal() {

@@ -18,3 +18,8 @@ pub(super) fn current_bytes() -> usize {
 pub(super) fn ensure() -> usize {
     current_bytes()
 }
+
+/// Likewise for the arming thread (`arm`): std's stack is kept.
+pub(super) fn ensure_for_process() -> usize {
+    current_bytes()
+}

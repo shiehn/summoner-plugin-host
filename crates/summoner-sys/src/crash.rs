@@ -34,8 +34,9 @@
 //! Rust's std gives every thread *it* creates (and the main thread), so a stack overflow there is logged. On Linux,
 //! std's stack holds one kernel signal frame, and on a CPU with a large extended register state (AMX: about 12 KiB a
 //! frame) a nested fault's second frame overflows it. Arming the handler therefore gives the arming thread a stack
-//! sized for two frames and the handler (`crash/linux.rs`, at least 64 KiB), and every other thread the host starts
-//! calls [`arm_this_thread`] first thing, which gives it the same. A thread that never calls it keeps std's stack:
+//! sized for two frames and the handler (`crash/linux.rs`, at least 64 KiB), kept for the process's lifetime (a
+//! plugin's exit-time destructor still has it), and every other thread the host starts calls [`arm_this_thread`]
+//! first thing, which gives it the same until that thread ends. A thread that never calls it keeps std's stack:
 //! there a nested fault can still end in the kernel's SIGSEGV instead of the second signal (the one log is usually
 //! still written, as a single fault fits, but that is not proven on every CPU). A thread a
 //! plugin creates itself (`pthread_create`) has no alternate stack: a stack overflow on it faults again inside the

@@ -505,6 +505,20 @@ pub(super) fn raise_segv() -> ! {
 mod tests {
     use super::*;
 
+    /// A spawned thread that arms gets a stack guarantee of at least [`STACK_GUARANTEE`], and arming again returns the
+    /// same. `--cfg mutant_crash_thread_unarmed` must fail this.
+    #[test]
+    fn a_spawned_thread_that_arms_gets_the_stack_guarantee() {
+        let (first, again) = std::thread::spawn(|| (arm_this_thread(), arm_this_thread()))
+            .join()
+            .unwrap();
+        assert!(
+            first >= STACK_GUARANTEE as usize,
+            "{first} bytes guaranteed, {STACK_GUARANTEE} wanted"
+        );
+        assert_eq!(again, first, "arming again changes nothing");
+    }
+
     fn scratch(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("summoner-crash-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

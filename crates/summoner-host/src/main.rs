@@ -287,10 +287,6 @@ fn parse_args(args: &[String]) -> Opts {
     o
 }
 
-/// The orphan watch: exit 3 once the parent is gone. The parent is
-/// `--parent-pid` or else the spawning parent. A kernel watch sees exit before reaping, and reparenting also
-/// proves the original parent is gone. The 250 ms slice re-checks reparenting. If registration fails, the
-/// same slice polls for the parent PID.
 /// Arms the calling host thread for the crash handler (`summoner_sys::crash::arm_this_thread`): a stack sized for a
 /// nested fault, so a fault inside the handler still dies of the second signal with one log. Every thread this program
 /// starts calls it first thing, before any plugin call; it allocates, so never on an audio callback. (The main thread
@@ -326,6 +322,10 @@ pub(crate) fn arm_thread() {
 pub(crate) static ALT_STACK_LOG: std::sync::OnceLock<std::path::PathBuf> =
     std::sync::OnceLock::new();
 
+/// The orphan watch: exit 3 once the parent is gone. The parent is
+/// `--parent-pid` or else the spawning parent. A kernel watch sees exit before reaping, and reparenting also
+/// proves the original parent is gone. The 250 ms slice re-checks reparenting. If registration fails, the
+/// same slice polls for the parent PID.
 fn watch_parent(given: Option<u32>) {
     let parent = given.unwrap_or_else(runecraft_ipc::process::parent_pid);
     if parent <= 1 {

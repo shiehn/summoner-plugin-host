@@ -52,8 +52,10 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
 - Linux: a fatal signal raised inside the crash handler now dies of that second signal with one log, as documented,
   on every thread the host program starts. The handler's buffers moved off the alternate signal stack into one
   static, and each host thread gets an alternate stack sized for two kernel signal frames and the handler (at least
-  64 KiB; `crash::arm_this_thread`): on a CPU with AMX, one frame is about 12 KiB and std's stack holds only one. A
-  thread a plugin creates itself still has std's stack (or none).
+  64 KiB; `crash::arm_this_thread`): on a CPU with AMX, one frame is about 12 KiB and std's stack holds only one. The
+  arming thread's stack stays for the process's lifetime, so a fault in a plugin's exit-time destructor is still
+  logged; another thread's is disabled, then unmapped, when it ends. A thread a plugin creates itself still has std's
+  stack (or none).
 - `summoner-sys`'s quickstart accepts the typed `Unsupported` that `qos::current()` returns on Linux.
 - The build-time dev plugin roots (`SUMMONER_DEV_PLUGIN_ROOTS`) accept Windows paths: entries are separated by the
   target's own path-list separator, so a drive letter is no longer read as two entries.
