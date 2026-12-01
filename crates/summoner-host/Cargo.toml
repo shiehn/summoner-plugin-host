@@ -19,12 +19,15 @@ serde.workspace = true
 serde_json.workspace = true
 summoner-proc.workspace = true
 # The slot name of a plugin description (`slots::slot_name`, read from the slot's description XML).
-summoner-sys = { workspace = true, features = ["editor"] }
+summoner-sys.workspace = true
 summoner-format-vst3.workspace = true
-summoner-format-au.workspace = true
 # The scan child (`--scan`): discovery + validation, the same library the probe uses.
 summoner-probe.workspace = true
 summoner-testproc = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+summoner-sys = { workspace = true, features = ["editor"] }
+summoner-format-au.workspace = true
 
 # The Windows build script's SHA-256 (build.rs's `sha256`), in place of a `#[path]` into another crate's source.
 [target.'cfg(windows)'.build-dependencies]

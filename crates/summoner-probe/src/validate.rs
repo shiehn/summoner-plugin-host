@@ -15,7 +15,9 @@ use std::path::Path;
 use std::sync::Arc;
 use summoner_format_vst3::desc::{AUDIO_MODULE_CLASS, class_id_hex, parse_class_id};
 use summoner_proc::{Block, Chunks, MidiEvent, Plugin, SetOutcome, StateKind, Transport};
-use summoner_proto::plugin::{AuClass, ScanClass, ScanSource, Vst3Class};
+#[cfg(test)]
+use summoner_proto::plugin::AuClass;
+use summoner_proto::plugin::{ScanClass, ScanSource, Vst3Class};
 use summoner_proto::state_blob::{self as sasp, Blob};
 use summoner_sys::bundle::{Bundle, Format};
 
@@ -162,53 +164,7 @@ fn from_factory(b: &Bundle) -> Result<Vec<ScanClass>, String> {
 /// for its stream channels. An entry whose codes fail [`summoner_format_au::desc::check_codes`] is reported `refused`,
 /// never instantiated; the others as usual.
 pub fn discover_au(b: &Bundle) -> Result<Vec<ScanClass>, crate::Error> {
-    discover_au_why(b).map_err(crate::Error::from)
-}
-
-fn discover_au_why(b: &Bundle) -> Result<Vec<ScanClass>, String> {
-    use summoner_sys::au::{SCOPE_INPUT, SCOPE_OUTPUT};
-    let reg = summoner_sys::au::register(b).map_err(|e| format!("{e:?}"))?;
-    let mut out = Vec::new();
-    for (comp, full) in &reg.components {
-        let base = {
-            let mut msg = AuClass::default();
-            msg.path = b.path().display().to_string();
-            msg.bundle_mtime_ms = mtime_ms(b.path());
-            msg.entry = comp.entry;
-            msg.au_codes = summoner_format_au::desc::codes_string(&comp.desc);
-            msg.component_name = full.clone();
-            msg.au_version = None;
-            msg.inputs = None;
-            msg.outputs = None;
-            msg.refused = None;
-            msg
-        };
-        if let Err(why) =
-            summoner_format_au::desc::check_codes(summoner_format_au::desc::codes_of(&comp.desc))
-        {
-            out.push(ScanClass::Au({
-                let mut msg = base;
-                msg.refused = Some(why.into());
-                msg
-            }));
-            continue;
-        }
-        let name = summoner_format_au::desc::name_and_manufacturer(full).0;
-        let inst = comp.instantiate().map_err(|e| format!("{name}: {e:?}"))?;
-        let (ins, outs) = (
-            inst.stream_channels(SCOPE_INPUT),
-            inst.stream_channels(SCOPE_OUTPUT),
-        );
-        drop(inst);
-        out.push(ScanClass::Au({
-            let mut msg = base;
-            msg.au_version = Some(comp.version);
-            msg.inputs = Some(ins);
-            msg.outputs = Some(outs);
-            msg
-        }));
-    }
-    Ok(out)
+    crate::platform::discover_au(b).map_err(crate::Error::from)
 }
 
 // ---- What validation loads ---------------------------------------------------------------------------------------
@@ -224,7 +180,11 @@ pub struct Target {
 
 enum Load {
     Vst3(summoner_format_vst3::desc::Description),
-    Au(summoner_format_au::desc::Description),
+    Au {
+        name: String,
+        path: String,
+        codes: [u32; 3],
+    },
 }
 
 /// What a class is to validation, or `None` when it is not validated (not an Audio Module class, not instantiated,
@@ -270,15 +230,15 @@ pub fn target(c: &ScanClass) -> Option<Target> {
                 return None;
             }
             let codes = summoner_proto::codec::check_au_codes(&a.au_codes).ok()?;
-            let name = summoner_format_au::desc::name_and_manufacturer(&a.component_name).0;
+            let name = crate::au_display_name(&a.component_name);
             Some(Target {
                 key: a.au_codes.clone(),
-                instrument: codes[0] == summoner_sys::au::TYPE_MUSIC_DEVICE,
-                load: Load::Au(summoner_format_au::desc::Description::new(
-                    name.clone(),
-                    a.path.clone(),
+                instrument: codes[0] == u32::from_be_bytes(*b"aumu"),
+                load: Load::Au {
+                    name: name.clone(),
+                    path: a.path.clone(),
                     codes,
-                )),
+                },
                 name,
             })
         }
@@ -300,9 +260,8 @@ pub fn validate(t: &Target, _format: Format, steps: &dyn Step) -> Result<(), (Re
             summoner_format_vst3::load(d, ch_in, 2).map_err(|e| (Reason::Instantiate, e.into()))?,
         ),
         // By the bundle's path and the entry's codes (all three codes, never the first entry).
-        Load::Au(d) => Arc::new(
-            summoner_format_au::load(d, ch_in, 2).map_err(|e| (Reason::Instantiate, e.into()))?,
-        ),
+        Load::Au { name, path, codes } => crate::platform::load_au(name, path, *codes, ch_in)
+            .map_err(|e| (Reason::Instantiate, e))?,
     };
     steps.step("prepare");
     let mut dsp = plugin.prepare(RATE, FRAMES);

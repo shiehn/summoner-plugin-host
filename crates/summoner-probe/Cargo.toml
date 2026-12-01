@@ -10,10 +10,13 @@ publish.workspace = true
 summoner-proto.workspace = true
 summoner-proc.workspace = true
 summoner-format-vst3.workspace = true
-summoner-format-au.workspace = true
-summoner-sys = { workspace = true, features = ["au", "vst3"] }
+summoner-sys = { workspace = true, features = ["vst3"] }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+summoner-format-au.workspace = true
+summoner-sys = { workspace = true, features = ["au"] }
 
 # The running example (scan a testkit plugin and load it, offline); `cargo test` runs its test too.
 [[example]]

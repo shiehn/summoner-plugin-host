@@ -37,6 +37,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use summoner_probe::Report;
 
+mod image_observation;
+
 const DEADLINE_EXIT: i32 = 75;
 
 struct Watched {
@@ -123,11 +125,18 @@ fn main() {
             })
             .expect("the deadline thread");
     }
-    let before = summoner_sys::dyld::images();
+    let observe = || {
+        image_observation::loaded().unwrap_or_else(|error| {
+            eprintln!("cannot observe scan probe images: {error}");
+            summoner_sys::proc_exit::exit_now(2)
+        })
+    };
+    let before = observe();
     let mut report = summoner_probe::scan(&scan, &Watched { now });
-    report.probe.loaded_images = summoner_sys::dyld::images()
+    report.probe.loaded_images = observe()
         .into_iter()
-        .filter(|i| !before.contains(i))
+        .filter(|path| !before.contains(path))
+        .map(|path| path.to_string_lossy().into_owned())
         .collect();
     print_once(&report);
     // The bundle's code is loaded: `_exit` (stdout flushed first), so no plugin's static destructors run at exit

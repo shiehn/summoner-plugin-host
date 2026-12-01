@@ -5,6 +5,13 @@ use std::sync::Arc;
 use summoner_proc::Plugin;
 use summoner_proto::plugin::PluginRef;
 
+#[cfg(target_os = "macos")]
+#[path = "slots/macos.rs"]
+mod au;
+#[cfg(target_os = "linux")]
+#[path = "slots/linux.rs"]
+mod au;
+
 /// What making a slot gets: the chain's channel counts.
 #[derive(Clone, Copy, Debug)]
 pub struct Context {
@@ -45,17 +52,8 @@ pub fn describe(r: &PluginRef, slot: usize) -> Option<Described> {
         });
     }
     let _ = slot;
-    // An AU v2 slot: a lab bundle by absolute path, the entry by its codes.
-    if let Some(d) = summoner_format_au::desc::of_ref(r) {
-        return Some(Described {
-            name: d.name.clone(),
-            test_double: false,
-            make: Box::new(move |c| {
-                summoner_format_au::load(&d, c.ch_in, c.ch_out)
-                    .map(|p| Arc::new(p) as Arc<dyn Plugin>)
-                    .map_err(String::from)
-            }),
-        });
+    if let Some(slot) = au::describe(r) {
+        return Some(slot);
     }
     // A real VST3 slot, loaded by its absolute path and class id; with a `--plugin-root`, only at
     // `<root>/vst3/<name>.vst3` (the lexical half, before anything is touched; the lstat and pin checks

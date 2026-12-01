@@ -280,9 +280,9 @@ fn parse_args(args: &[String]) -> Opts {
 }
 
 /// The orphan watch: exit 3 once the parent is gone. The parent is
-/// `--parent-pid` or else the spawning parent; gone is the kernel's exit note on it (kqueue NOTE_EXIT: at once, a
-/// zombie included), with the re-parent backstop (our parent is no longer that pid). The 250 ms slice only re-checks
-/// the backstop; it is not the detection latency. If the kqueue watch cannot be registered, the slice polls instead.
+/// `--parent-pid` or else the spawning parent. A kernel watch sees exit before reaping, and reparenting also
+/// proves the original parent is gone. The 250 ms slice re-checks reparenting. If registration fails, the
+/// same slice polls for the parent PID.
 fn watch_parent(given: Option<u32>) {
     let parent = given.unwrap_or_else(runecraft_ipc::process::parent_pid);
     if parent <= 1 {
@@ -388,7 +388,10 @@ fn main() {
     // `--editor-dylib-path` alone prints the editor dylib path this binary resolves (beside the executable,
     // or a lab build's build path; empty in a shipped build without one) and exits: no plugin, no socket.
     if args.len() == 2 && args[1] == "--editor-dylib-path" {
-        println!("{}", host::editor_dylib_path());
+        match summoner_sys::editor::dylib_path() {
+            Ok(path) => println!("{path}"),
+            Err(error) => usage(&format!("editor library: {error:?}")),
+        }
         return;
     }
     let opts = parse_args(&args[1..]);

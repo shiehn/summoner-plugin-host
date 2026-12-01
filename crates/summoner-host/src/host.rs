@@ -732,7 +732,10 @@ fn load_editor(ui: &mut Ui) -> Result<(), String> {
     if let Some(why) = &ui.load_failed {
         return Err(why.clone());
     }
-    let path = ui.dylib_override.clone().unwrap_or_else(editor_dylib_path);
+    let path = match &ui.dylib_override {
+        Some(path) => path.clone(),
+        None => summoner_sys::editor::dylib_path().map_err(|error| format!("{error:?}"))?,
+    };
     match Editor::load_from(&path) {
         Ok(ed) => {
             ed.set_activate(!ui.no_activate);
@@ -745,31 +748,6 @@ fn load_editor(ui: &mut Ui) -> Result<(), String> {
             Err(why)
         }
     }
-}
-
-pub(crate) fn editor_dylib_path() -> String {
-    use std::os::unix::fs::MetadataExt;
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("libsummoner_editor.dylib")));
-    if let Some(b) = beside
-        && let Ok(m) = std::fs::symlink_metadata(&b)
-        && m.file_type().is_file()
-        && m.uid() == summoner_sys::editor::current_uid()
-        && m.mode() & 0o022 == 0
-    {
-        return b.to_string_lossy().into_owned();
-    }
-    // A shipped build (no lab root) never falls back to the build machine's path; only the dylib beside the
-    // executable (tools/build-shipped.sh puts it there), else no editor (`editor.availability` false).
-    if summoner_sys::bundle::shipped_build() {
-        return std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(|d| d.join("libsummoner_editor.dylib")))
-            .map(|b| b.to_string_lossy().into_owned())
-            .unwrap_or_default();
-    }
-    summoner_sys::editor::DYLIB.to_string()
 }
 
 /// Steps 2-3 for a view `create`d at (w, h, resizable): the dylib (loaded on first use), the window, the resize hook,

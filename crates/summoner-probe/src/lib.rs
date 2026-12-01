@@ -20,6 +20,12 @@
 
 mod class_name;
 pub mod macho;
+#[cfg(target_os = "macos")]
+#[path = "platform/macos.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+#[path = "platform/linux.rs"]
+mod platform;
 mod validate;
 
 /// The discovery of one checked bundle (the child's `--describe`).
@@ -43,11 +49,20 @@ pub fn plugin_ref(c: &ScanClass) -> Option<PluginRef> {
         ScanClass::Au(a) if a.refused.is_none() => PluginRef::au(
             &a.path,
             a.au_codes.clone(),
-            summoner_format_au::desc::name_and_manufacturer(&a.component_name).0,
+            au_display_name(&a.component_name),
         )
         .ok(),
         // A refused AU entry, or a format a later codec names: nothing to load.
         _ => None,
+    }
+}
+
+fn au_display_name(full: &str) -> String {
+    let name = full.split_once(':').map_or(full, |(_, name)| name.trim());
+    if name.is_empty() {
+        "<Unknown>".into()
+    } else {
+        name.into()
     }
 }
 
@@ -292,32 +307,9 @@ pub fn scan(scan: &Scan, steps: &dyn Step) -> Report {
         }
     };
     steps.step("arch");
-    match macho::executable(b.path())
-        .map_err(String::from)
-        .and_then(|e| macho::arch_of(&e).map_err(|x| x.to_string()))
-    {
-        Ok(macho::Arch::Arm64) => {}
-        Ok(macho::Arch::Other(types)) => {
-            let names: Vec<String> = types.into_iter().map(macho::cpu_name).collect();
-            set_failed(
-                &mut r,
-                Reason::Arch,
-                format!("{} only, no arm64 slice; nothing loaded", names.join(", ")),
-            );
-            return r;
-        }
-        Ok(macho::Arch::NotMachO) => {
-            set_failed(
-                &mut r,
-                Reason::Arch,
-                "not a Mach-O executable; nothing loaded",
-            );
-            return r;
-        }
-        Err(e) => {
-            set_failed(&mut r, Reason::NotFound, format!("no executable: {e}"));
-            return r;
-        }
+    if let Err((reason, detail)) = platform::check_arch(&b) {
+        set_failed(&mut r, reason, detail);
+        return r;
     }
     steps.step("discover");
     let found = match format {
@@ -353,7 +345,7 @@ pub fn scan(scan: &Scan, steps: &dyn Step) -> Report {
             // An entry whose codes the child refuses is a failed verdict, never instantiated; its
             // siblings are still validated and reported (`discovered`).
             let at = a.entry.map_or_else(|| "?".to_string(), |i| i.to_string());
-            let name = summoner_format_au::desc::name_and_manufacturer(&a.component_name).0;
+            let name = au_display_name(&a.component_name);
             let detail = format!("{name}: AudioComponents entry {at}: {why}; not instantiated");
             // Its own word, `auCodes` (the host application's ScanFailure::Other, untagged: wire-safe), so the
             // verdict is not read as a validation failure (`instantiate`) of the siblings beside it.
