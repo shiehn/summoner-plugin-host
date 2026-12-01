@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(not(loom))]
+mod group;
+#[cfg(not(loom))]
 // spawn, pipes and process groups: not model-checked
 pub mod scan;
 

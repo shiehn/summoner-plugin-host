@@ -26,6 +26,9 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux.rs"]
 mod platform;
+#[cfg(windows)]
+#[path = "platform/windows.rs"]
+mod platform;
 mod validate;
 
 /// The discovery of one checked bundle (the child's `--describe`).
@@ -414,12 +417,22 @@ mod tests {
         }
     }
 
+    /// An absolute bundle path of this OS (a report's paths are checked as absolute), and its JSON spelling.
+    fn bundle_path() -> (&'static str, &'static str) {
+        if cfg!(windows) {
+            (r"C:\x.vst3", r"C:\\x.vst3")
+        } else {
+            ("/x.vst3", "/x.vst3")
+        }
+    }
+
     fn ok_report() -> Report {
+        let (path, json_path) = bundle_path();
         Report {
-            scanned: Scanned::new(ScanFormat::Vst3, "/x.vst3".into(), ScannedOutcome::Ok, vec![
-                    serde_json::from_str(
-                        r#"{"format":"vst3","path":"/x.vst3","classId":"5341534c4c4142010000005000000000","category":"Audio Module Class","name":"g","categories":[],"vendor":"","version":"","sdkVersion":""}"#,
-                    )
+            scanned: Scanned::new(ScanFormat::Vst3, path.into(), ScannedOutcome::Ok, vec![
+                    serde_json::from_str(&format!(
+                        r#"{{"format":"vst3","path":"{json_path}","classId":"5341534c4c4142010000005000000000","category":"Audio Module Class","name":"g","categories":[],"vendor":"","version":"","sdkVersion":""}}"#,
+                    ))
                     .unwrap(),
                 ]),
             probe: Probe::default(),
@@ -452,7 +465,12 @@ mod tests {
             assert_eq!(r.probe.policy_after, p);
         }
         // A failed report is checked too: a changed policy takes precedence over its own reason.
-        let sc = Scan::new(ScanFormat::Au, "/y.component").unwrap();
+        let au_path = if cfg!(windows) {
+            r"C:\y.component"
+        } else {
+            "/y.component"
+        };
+        let sc = Scan::new(ScanFormat::Au, au_path).unwrap();
         let mut f = failed_report(&sc, Reason::State, "x");
         check_policy(&mut f, &Fake(Some(0)));
         assert!(matches!(

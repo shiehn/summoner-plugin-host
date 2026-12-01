@@ -114,6 +114,8 @@ mod tests {
         assert_eq!(parse(&[]), Arch::NotMachO);
     }
 
+    // macOS on Apple silicon only: the test binary itself is the Mach-O arm64 sample.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn this_test_binary_is_arm64() {
         assert_eq!(

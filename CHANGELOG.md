@@ -36,6 +36,13 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   Windows. `summoner-format-vst3` builds and its tests pass. CI on Windows proves that these crates
   compile, lint clean and pass their unit tests; loading a real plugin, the editor, a plugin sandbox and audio devices
   on Windows are not yet covered by CI.
+- Windows (x86-64): `summoner-scan` builds and its tests pass: the scan group is the child's job object (its member
+  processes are the job's list, its output is polled through its pipe), where unix uses a process group.
+  `summoner-probe` builds and its tests pass: on Windows its architecture check is `vst3::check_executable` (an x86-64
+  DLL in the 64-bit PE format) and Audio Units answer a typed `Unsupported`. CI on Windows compiles, lints and unit
+  tests both; a real plugin scan on Windows is not yet covered by CI.
+- Summoner now pins an unreleased `runecraft-audio-core` main revision (for `runecraft-ipc`'s Windows job process list
+  and pipe poll): a Summoner release needs a runecraft release first.
 - `summoner_sys::crash::arm_this_thread`: gives the calling thread the stack the crash handler needs (Linux: an
   alternate signal stack sized for two kernel signal frames and the handler, unmapped when the thread ends; macOS:
   std's stack already suffices; Windows: the thread's stack guarantee is raised). It allocates: call it first thing in

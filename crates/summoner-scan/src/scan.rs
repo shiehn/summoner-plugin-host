@@ -46,7 +46,6 @@ const SIGKILL: i32 = 9;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::Read;
-use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -206,7 +205,7 @@ fn read_bounded(mut src: std::io::PipeReader, reaped: &AtomicBool, grace: Durati
     let mut buf = vec![0u8; 8 * 1024];
     let mut since: Option<Instant> = None;
     loop {
-        let ready = match runecraft_ipc::process::unix::poll_readable(src.as_fd(), POLL_MS) {
+        let ready = match crate::group::stderr_ready(&src, POLL_MS) {
             Ok(r) => r,
             Err(_) => return keep.finish(false),
         };
@@ -938,54 +937,6 @@ impl ReaderFault {
     }
 }
 
-/// The scan's process tree, walked every [`TREE_POLL`] while the leader runs: every descendant seen, by pid and start
-/// time (so a reused pid is never taken for it).
-struct Tree {
-    root: u32,
-    seen: std::collections::BTreeMap<u32, u64>,
-}
-
-impl Tree {
-    fn walk(&mut self) {
-        let mut stack = vec![self.root];
-        let mut visited = 0usize;
-        while let Some(p) = stack.pop() {
-            visited += 1;
-            if visited > runecraft_ipc::process::PID_LIST_MAX {
-                break;
-            }
-            for c in runecraft_ipc::process::child_pids(p) {
-                if let Some(i) = runecraft_ipc::process::proc_info(c) {
-                    self.seen.entry(c).or_insert(i.start_us);
-                }
-                stack.push(c);
-            }
-        }
-    }
-
-    /// The descendants seen that are alive now, the same processes (start time), and outside `pgid`.
-    fn escapees(&self, pgid: u32) -> Vec<u32> {
-        self.seen
-            .iter()
-            .filter(|(pid, start)| {
-                runecraft_ipc::process::proc_info(**pid)
-                    .is_some_and(|i| i.start_us == **start && !i.zombie && i.pgid != pgid)
-            })
-            .map(|(pid, _)| *pid)
-            .collect()
-    }
-}
-
-/// The live members of group `pgid` other than `leader`.
-fn leftovers(pgid: u32, leader: u32) -> u32 {
-    runecraft_ipc::process::group_pids(pgid)
-        .into_iter()
-        .filter(|p| {
-            *p != leader && runecraft_ipc::process::proc_info(*p).is_some_and(|i| !i.zombie)
-        })
-        .count() as u32
-}
-
 /// The scan supervisor: one probe at a time (`&mut self`).
 pub struct ScanSupervisor {
     cfg: ScanConfig,
@@ -1261,10 +1212,7 @@ impl ScanSupervisor {
             protocol: 0,
         };
         conv.send_hello();
-        let mut tree = Tree {
-            root: pid,
-            seen: Default::default(),
-        };
+        let mut tree = crate::group::Tree::new(pid);
         tree.walk();
         let mut last_walk = Instant::now();
         let mut we_sent = false;
@@ -1370,7 +1318,7 @@ impl ScanSupervisor {
         }
         // The leader has exited (or the outer limit ran out) and is still our unreaped child: whatever it left in its
         // group is counted and goes now, then the leader is reaped (and only then can its id be reused).
-        report.leftovers = leftovers(pgid, pid);
+        report.leftovers = crate::group::leftovers(&leader);
         report.sweep = Some(leader.kill_group());
         let exit = if outer {
             reap_later(leader, self.cfg.names);
@@ -2150,298 +2098,6 @@ mod tests {
         assert_eq!(end.verdict().map(ScanResult::tag), Some("failed"));
     }
 
-    /// Runs `read_frames` on one end of a socketpair while a writer thread sends `frames` on the other, then closes
-    /// it. The channel is never drained until the reader ends, so what it admits cannot depend on a consumer.
-    fn read_with_budget(frames: Vec<Vec<u8>>, budget: u64) -> (Vec<Inbound>, u64) {
-        // Only the receive half, as the socketpair's one end it replaces: a reader that stops reading closes the
-        // parent's end, so the writer's next write fails instead of blocking.
-        let (tx, ours, theirs) = chan();
-        drop(tx);
-        let writer = std::thread::spawn(move || {
-            let mut w = &theirs;
-            for f in frames {
-                if w.write_all(&f).is_err() {
-                    break; // the reader stopped: its socket is gone
-                }
-            }
-        });
-        let (tx, rx) = sync_channel::<Inbound>(INBOUND_BOUND);
-        let seams = Seams {
-            hold_scanned: false,
-            hold_end: false,
-            exit_seen: Arc::new(AtomicBool::new(false)),
-            reader_ended: Arc::new(AtomicBool::new(false)),
-        };
-        let admitted = read_frames(ours, tx, seams, budget);
-        writer.join().unwrap();
-        (rx.try_iter().collect(), admitted)
-    }
-
-    fn scanned_with_blob(n: usize) -> Vec<u8> {
-        codec::encode(kind::SCANNED, FF_EVENT, 0, b"{}", &vec![0xa5; n])
-    }
-
-    /// The reader's blob budget refuses, from its header, the frame whose blob
-    /// would pass it, whatever the consumer does: here one blob of the budget plus one byte. Nothing of it is
-    /// allocated (the bytes admitted stay at 0), and the reader ends with the budget's fault. *( part 1: since
-    /// The blob count rule runs first, a conversation holds one blob at most, so the budget is
-    /// shown on that one blob; the two-blob case is the count rule's, below.)* Its mutant
-    /// `mutant_scan_blob_budget_off` fails here.
-    #[test]
-    fn the_reader_refuses_the_blob_that_would_pass_its_budget_from_its_header() {
-        let blob = (1 << 20) + 1;
-        let (got, admitted) = read_with_budget(vec![scanned_with_blob(blob)], 1 << 20);
-        assert_eq!(admitted, 0, "nothing was admitted");
-        assert_eq!(got.len(), 1, "only the reader's end");
-        match &got[0] {
-            Inbound::ReaderDone(Err(f)) => {
-                let b = f.over_budget.expect("the budget's fault");
-                assert_eq!(b.header.blob_len as usize, blob);
-                assert_eq!((b.admitted, b.budget), (0, 1 << 20));
-                assert!(f.oversized.is_none());
-                assert!(f.why.contains("NotAdmitted"), "{}", f.why);
-            }
-            _ => panic!("the reader ends with the budget's fault"),
-        }
-    }
-
-    /// The boundary: a blob of exactly the budget is admitted; one byte more is refused. A frame with no blob is
-    /// never counted, and past nothing the reader ends at a clean EOF.
-    #[test]
-    fn blobs_up_to_the_budget_are_admitted_and_one_byte_more_is_not() {
-        let empty = codec::encode(kind::SCANNED, FF_EVENT, 0, b"{}", &[]);
-        let (got, admitted) = read_with_budget(
-            vec![empty.clone(), scanned_with_blob(1 << 20), empty.clone()],
-            1 << 20,
-        );
-        assert_eq!(admitted, 1 << 20);
-        assert_eq!(got.len(), 4);
-        assert!(matches!(&got[3], Inbound::ReaderDone(Ok(()))));
-        let (got, admitted) =
-            read_with_budget(vec![empty, scanned_with_blob((1 << 20) + 1)], 1 << 20);
-        assert_eq!(admitted, 0, "the one byte more was not admitted");
-        assert_eq!(got.len(), 2, "one frame, then the reader's end");
-        assert!(matches!(
-            &got[1],
-            Inbound::ReaderDone(Err(ReaderFault {
-                over_budget: Some(OverBudget { admitted: 0, .. }),
-                ..
-            }))
-        ));
-    }
-
-    /// A
-    /// conversation admits ONE blob, on a `scanned` EVENT with id 0. A second blob, well within the budget, is refused
-    /// from its header by the count rule (a protocol fault, never the budget's limit), and so is a blob on any other
-    /// frame. Its mutant `mutant_scan_reader_unbounded` (the rule skipped) fails here: both blobs admitted.
-    #[test]
-    fn the_reader_admits_one_blob_per_conversation_and_only_on_scanned() {
-        let (got, admitted) = read_with_budget(
-            vec![scanned_with_blob(1000), scanned_with_blob(1000)],
-            1 << 20,
-        );
-        assert_eq!(
-            admitted, 1000,
-            "the second blob was refused by the count rule"
-        );
-        assert_eq!(got.len(), 2, "one frame, then the reader's end");
-        match &got[1] {
-            Inbound::ReaderDone(Err(f)) => {
-                assert!(f.over_budget.is_none(), "not the budget's");
-                assert!(f.why.contains("one blob per conversation"), "{}", f.why);
-                assert!(f.why.contains("after 1 blob frame"), "{}", f.why);
-            }
-            _ => panic!("the reader ends with the count rule's fault"),
-        }
-        // A blob on a reply (the scan's receipt), first in the conversation: refused all the same.
-        let receipt = codec::encode(kind::SCAN, FF_REPLY, ID_SCAN, b"{}", &[1, 2, 3]);
-        let (got, admitted) = read_with_budget(vec![receipt], 1 << 20);
-        assert_eq!(admitted, 0);
-        assert!(
-            matches!(&got[0], Inbound::ReaderDone(Err(f)) if f.why.contains("one blob per conversation") && f.over_budget.is_none())
-        );
-    }
-
-    use std::os::unix::net::UnixStream;
-
-    /// A bound channel's halves and the child's end as a plain socket (what the spawned child holds).
-    fn chan() -> (
-        runecraft_ipc::channel::ChanTx,
-        runecraft_ipc::channel::ChanRx,
-        UnixStream,
-    ) {
-        let (p, c) = runecraft_ipc::channel::channel_pair().unwrap();
-        let (tx, rx) = p
-            .bind(&runecraft_ipc::process::testing::Unspawned(0))
-            .unwrap();
-        (
-            tx,
-            rx,
-            UnixStream::from(runecraft_ipc::channel::unix::ChildEndExt::into_fd(c)),
-        )
-    }
-
-    fn conversation<'a>(
-        scan: &'a Scan,
-        sock: &'a mut runecraft_ipc::channel::ChanTx,
-    ) -> Conversation<'a> {
-        Conversation {
-            scan,
-            child_id: "scan",
-            sock,
-            quiet: false,
-            step: Step::Scanned,
-            scan_sent: true,
-            scanned: None,
-            discovered: Vec::new(),
-            fault: None,
-            half_frame: false,
-            protocol: summoner_proto::layout::ABI_VERSION,
-        }
-    }
-
-    /// After a verified `hello`, the scan request this host writes offers form B
-    /// (`descriptionsBlob: 1`), and a form B `failed` line then gives the verdict's line plus its `discovered`. The
-    /// mutant `mutant_scan_no_offer` fails here (no offer written, and the form B line refused as not offered).
-    #[test]
-    fn the_scan_request_offers_form_b_and_a_form_b_failed_line_keeps_its_classes() {
-        let scan = Scan::new(summoner_proto::codec::ScanFormat::Vst3, "/x/g.vst3").unwrap();
-        let (mut ours, _rx, theirs) = chan();
-        let mut conv = conversation(&scan, &mut ours);
-        conv.step = Step::Hello;
-        conv.scan_sent = false;
-        let reply = {
-            let mut msg = HelloReply::default();
-            msg.pid = 1;
-            msg.protocol = summoner_proto::layout::ABI_VERSION;
-            msg.child_id = "scan".into();
-            msg.host = "test".into();
-            msg.formats = vec!["VST3".into()];
-            msg.mach_slot0 = false;
-            msg
-        };
-        let mut fs = Vec::new();
-        codec::Decoder::new(Direction::ToHost)
-            .feed(
-                &codec::encode_msg(kind::HELLO, FF_REPLY, ID_HELLO, &reply, &[]),
-                &mut |f| fs.push(f),
-            )
-            .unwrap();
-        conv.frame(fs.remove(0));
-        assert!(conv.fault.is_none(), "{:?}", conv.fault);
-        assert!(conv.scan_sent);
-        let mut buf = vec![0u8; 4096];
-        let n = (&theirs).read(&mut buf).unwrap();
-        let mut got = Vec::new();
-        codec::Decoder::new(Direction::ToChild)
-            .feed(&buf[..n], &mut |f| got.push(f))
-            .unwrap();
-        let sent: Scan = got[0].meta_as().unwrap();
-        assert!(sent.offers_descriptions_blob(), "the request offers form B");
-        // The receipt, then a form B failed line with two classes.
-        conv.step = Step::Scanned;
-        let d = |name: &str| {
-            codec::ScanClass::Vst3({
-                let mut msg = summoner_proto::plugin::Vst3Class::default();
-                msg.path = "/x/g.vst3".into();
-                msg.source = Some(summoner_proto::plugin::ScanSource::Factory);
-                msg.class_id = "0123456789abcdef0123456789abcdef".into();
-                msg.category = "Audio Module Class".into();
-                msg.name = name.into();
-                msg.instantiated = Some(true);
-                msg
-            })
-        };
-        let line = Scanned::new(
-            summoner_proto::codec::ScanFormat::Vst3,
-            "/x/g.vst3".into(),
-            codec::ScannedOutcome::Failed {
-                failure: ScanFailure::Process,
-                detail: "x".into(),
-            },
-            vec![d("A"), d("B")],
-        );
-        let mut fs = Vec::new();
-        codec::Decoder::new(Direction::ToHost)
-            .feed(codec::encode_scanned(&line, true).bytes(), &mut |f| {
-                fs.push(f)
-            })
-            .unwrap();
-        conv.frame(fs.remove(0));
-        assert!(conv.fault.is_none(), "{:?}", conv.fault);
-        assert_eq!(conv.discovered.len(), 2);
-        assert!(conv.scanned.as_ref().is_some_and(|s| s.classes.is_empty()));
-    }
-
-    /// Half a frame, then the end: the EOF mid-frame is no fault, on either
-    /// side of the receipt, so the verdict table judges the end: a signal is `crashed {signal}`, an exit is its row. A
-    /// frame the decoder refused stays a fault. The mutant `mutant_half_frame_struck` fails here.
-    #[test]
-    fn a_half_frame_is_judged_by_the_end() {
-        let scan = Scan::new(summoner_proto::codec::ScanFormat::Vst3, "/x/g.vst3").unwrap();
-        let (mut ours, _rx, _theirs) = chan();
-        let half = || ReaderFault {
-            half_frame: true,
-            ..ReaderFault::other("EOF mid-frame".into())
-        };
-        let s = line();
-        for step in [Step::Receipt, Step::Scanned, Step::Shutdown] {
-            let mut conv = conversation(&scan, &mut ours);
-            conv.step = step;
-            conv.reader_fault(half());
-            assert!(conv.fault.is_none() && conv.half_frame, "{step:?}");
-            let sc = (step == Step::Shutdown).then_some(&s);
-            let j = |e| judge(conv.fault.clone(), true, false, Some(e), sc);
-            assert_eq!(
-                j(ChildExit::Signaled(9)),
-                crashed(Some(9), None),
-                "{step:?}"
-            );
-            assert_eq!(j(ChildExit::Signaled(11)), crashed(Some(11), None));
-            assert_eq!(
-                j(ChildExit::Exited(75)),
-                ScanEnd::Verdict(ScanResult::Timeout {
-                    kind: TimeoutKind::Step
-                })
-            );
-            assert_eq!(j(ChildExit::Exited(4)), ScanEnd::HostFault { exit_code: 4 });
-            assert_eq!(j(ChildExit::Exited(3)), crashed(None, Some(3)));
-            if sc.is_none() {
-                assert_eq!(j(ChildExit::Exited(0)), crashed(None, Some(0)));
-            }
-        }
-        let mut conv = conversation(&scan, &mut ours);
-        conv.reader_fault(ReaderFault::other("a frame the decoder refused: x".into()));
-        assert!(conv.fault.as_ref().is_some_and(|f| f.after_receipt) && !conv.half_frame);
-    }
-
-    /// The drain never waits past its bound (a sender alive, nothing sent: an escapee holding the socket), ends at once
-    /// when every sender is gone, and writes nothing.
-    #[test]
-    fn the_drain_never_waits_past_its_bound() {
-        let scan = Scan::new(summoner_proto::codec::ScanFormat::Vst3, "/x/g.vst3").unwrap();
-        let (mut ours, _rx, theirs) = chan();
-        let mut conv = conversation(&scan, &mut ours);
-        let (tx, rx) = sync_channel::<Inbound>(INBOUND_BOUND);
-        let t = Instant::now();
-        let (took, timed_out) = conv.drain(&rx, Duration::from_millis(200));
-        assert!(timed_out && took >= Duration::from_millis(200));
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-        assert!(conv.quiet && !conv.write(kind::SHUTDOWN, ID_SHUTDOWN, &serde_json::json!({})));
-        theirs.set_nonblocking(true).unwrap();
-        assert!(
-            (&theirs).read(&mut [0u8; 64]).is_err(),
-            "nothing was written to the child"
-        );
-        drop(tx);
-        let mut conv = conversation(&scan, &mut ours);
-        let (took, timed_out) = conv.drain(&rx, Duration::from_secs(5));
-        assert!(
-            !timed_out,
-            "ended at the disconnect, not the bound: {took:?}"
-        );
-    }
-
     #[test]
     fn what_fits_is_kept_whole() {
         let mut b = Bounded::new(1024, 256);
@@ -2515,5 +2171,295 @@ mod tests {
         assert!(c.open);
         assert_eq!(c.text(), "still here\n");
         drop(w);
+    }
+
+    /// The tests over a bound channel whose child end is a plain socket: unix only (on Windows a channel binds only to
+    /// a spawned child, which the peer check verifies; these run there with the harness's child).
+    #[cfg(unix)]
+    mod over_a_socket {
+        use super::*;
+        use std::os::unix::net::UnixStream;
+
+        fn scanned_with_blob(n: usize) -> Vec<u8> {
+            codec::encode(kind::SCANNED, FF_EVENT, 0, b"{}", &vec![0xa5; n])
+        }
+
+        /// Runs `read_frames` on one end of a socketpair while a writer thread sends `frames` on the other, then closes
+        /// it. The channel is never drained until the reader ends, so what it admits cannot depend on a consumer.
+        fn read_with_budget(frames: Vec<Vec<u8>>, budget: u64) -> (Vec<Inbound>, u64) {
+            // Only the receive half, as the socketpair's one end it replaces: a reader that stops reading closes the
+            // parent's end, so the writer's next write fails instead of blocking.
+            let (tx, ours, theirs) = chan();
+            drop(tx);
+            let writer = std::thread::spawn(move || {
+                let mut w = &theirs;
+                for f in frames {
+                    if w.write_all(&f).is_err() {
+                        break; // the reader stopped: its socket is gone
+                    }
+                }
+            });
+            let (tx, rx) = sync_channel::<Inbound>(INBOUND_BOUND);
+            let seams = Seams {
+                hold_scanned: false,
+                hold_end: false,
+                exit_seen: Arc::new(AtomicBool::new(false)),
+                reader_ended: Arc::new(AtomicBool::new(false)),
+            };
+            let admitted = read_frames(ours, tx, seams, budget);
+            writer.join().unwrap();
+            (rx.try_iter().collect(), admitted)
+        }
+        /// The reader's blob budget refuses, from its header, the frame whose blob
+        /// would pass it, whatever the consumer does: here one blob of the budget plus one byte. Nothing of it is
+        /// allocated (the bytes admitted stay at 0), and the reader ends with the budget's fault. *( part 1: since
+        /// The blob count rule runs first, a conversation holds one blob at most, so the budget is
+        /// shown on that one blob; the two-blob case is the count rule's, below.)* Its mutant
+        /// `mutant_scan_blob_budget_off` fails here.
+        #[test]
+        fn the_reader_refuses_the_blob_that_would_pass_its_budget_from_its_header() {
+            let blob = (1 << 20) + 1;
+            let (got, admitted) = read_with_budget(vec![scanned_with_blob(blob)], 1 << 20);
+            assert_eq!(admitted, 0, "nothing was admitted");
+            assert_eq!(got.len(), 1, "only the reader's end");
+            match &got[0] {
+                Inbound::ReaderDone(Err(f)) => {
+                    let b = f.over_budget.expect("the budget's fault");
+                    assert_eq!(b.header.blob_len as usize, blob);
+                    assert_eq!((b.admitted, b.budget), (0, 1 << 20));
+                    assert!(f.oversized.is_none());
+                    assert!(f.why.contains("NotAdmitted"), "{}", f.why);
+                }
+                _ => panic!("the reader ends with the budget's fault"),
+            }
+        }
+        /// The boundary: a blob of exactly the budget is admitted; one byte more is refused. A frame with no blob is
+        /// never counted, and past nothing the reader ends at a clean EOF.
+        #[test]
+        fn blobs_up_to_the_budget_are_admitted_and_one_byte_more_is_not() {
+            let empty = codec::encode(kind::SCANNED, FF_EVENT, 0, b"{}", &[]);
+            let (got, admitted) = read_with_budget(
+                vec![empty.clone(), scanned_with_blob(1 << 20), empty.clone()],
+                1 << 20,
+            );
+            assert_eq!(admitted, 1 << 20);
+            assert_eq!(got.len(), 4);
+            assert!(matches!(&got[3], Inbound::ReaderDone(Ok(()))));
+            let (got, admitted) =
+                read_with_budget(vec![empty, scanned_with_blob((1 << 20) + 1)], 1 << 20);
+            assert_eq!(admitted, 0, "the one byte more was not admitted");
+            assert_eq!(got.len(), 2, "one frame, then the reader's end");
+            assert!(matches!(
+                &got[1],
+                Inbound::ReaderDone(Err(ReaderFault {
+                    over_budget: Some(OverBudget { admitted: 0, .. }),
+                    ..
+                }))
+            ));
+        }
+        /// A
+        /// conversation admits ONE blob, on a `scanned` EVENT with id 0. A second blob, well within the budget, is refused
+        /// from its header by the count rule (a protocol fault, never the budget's limit), and so is a blob on any other
+        /// frame. Its mutant `mutant_scan_reader_unbounded` (the rule skipped) fails here: both blobs admitted.
+        #[test]
+        fn the_reader_admits_one_blob_per_conversation_and_only_on_scanned() {
+            let (got, admitted) = read_with_budget(
+                vec![scanned_with_blob(1000), scanned_with_blob(1000)],
+                1 << 20,
+            );
+            assert_eq!(
+                admitted, 1000,
+                "the second blob was refused by the count rule"
+            );
+            assert_eq!(got.len(), 2, "one frame, then the reader's end");
+            match &got[1] {
+                Inbound::ReaderDone(Err(f)) => {
+                    assert!(f.over_budget.is_none(), "not the budget's");
+                    assert!(f.why.contains("one blob per conversation"), "{}", f.why);
+                    assert!(f.why.contains("after 1 blob frame"), "{}", f.why);
+                }
+                _ => panic!("the reader ends with the count rule's fault"),
+            }
+            // A blob on a reply (the scan's receipt), first in the conversation: refused all the same.
+            let receipt = codec::encode(kind::SCAN, FF_REPLY, ID_SCAN, b"{}", &[1, 2, 3]);
+            let (got, admitted) = read_with_budget(vec![receipt], 1 << 20);
+            assert_eq!(admitted, 0);
+            assert!(
+                matches!(&got[0], Inbound::ReaderDone(Err(f)) if f.why.contains("one blob per conversation") && f.over_budget.is_none())
+            );
+        }
+        /// A bound channel's halves and the child's end as a plain socket (what the spawned child holds).
+        fn chan() -> (
+            runecraft_ipc::channel::ChanTx,
+            runecraft_ipc::channel::ChanRx,
+            UnixStream,
+        ) {
+            let (p, c) = runecraft_ipc::channel::channel_pair().unwrap();
+            let (tx, rx) = p
+                .bind(&runecraft_ipc::process::testing::Unspawned(0))
+                .unwrap();
+            (
+                tx,
+                rx,
+                UnixStream::from(runecraft_ipc::channel::unix::ChildEndExt::into_fd(c)),
+            )
+        }
+        fn conversation<'a>(
+            scan: &'a Scan,
+            sock: &'a mut runecraft_ipc::channel::ChanTx,
+        ) -> Conversation<'a> {
+            Conversation {
+                scan,
+                child_id: "scan",
+                sock,
+                quiet: false,
+                step: Step::Scanned,
+                scan_sent: true,
+                scanned: None,
+                discovered: Vec::new(),
+                fault: None,
+                half_frame: false,
+                protocol: summoner_proto::layout::ABI_VERSION,
+            }
+        }
+        /// After a verified `hello`, the scan request this host writes offers form B
+        /// (`descriptionsBlob: 1`), and a form B `failed` line then gives the verdict's line plus its `discovered`. The
+        /// mutant `mutant_scan_no_offer` fails here (no offer written, and the form B line refused as not offered).
+        #[test]
+        fn the_scan_request_offers_form_b_and_a_form_b_failed_line_keeps_its_classes() {
+            let scan = Scan::new(summoner_proto::codec::ScanFormat::Vst3, "/x/g.vst3").unwrap();
+            let (mut ours, _rx, theirs) = chan();
+            let mut conv = conversation(&scan, &mut ours);
+            conv.step = Step::Hello;
+            conv.scan_sent = false;
+            let reply = {
+                let mut msg = HelloReply::default();
+                msg.pid = 1;
+                msg.protocol = summoner_proto::layout::ABI_VERSION;
+                msg.child_id = "scan".into();
+                msg.host = "test".into();
+                msg.formats = vec!["VST3".into()];
+                msg.mach_slot0 = false;
+                msg
+            };
+            let mut fs = Vec::new();
+            codec::Decoder::new(Direction::ToHost)
+                .feed(
+                    &codec::encode_msg(kind::HELLO, FF_REPLY, ID_HELLO, &reply, &[]),
+                    &mut |f| fs.push(f),
+                )
+                .unwrap();
+            conv.frame(fs.remove(0));
+            assert!(conv.fault.is_none(), "{:?}", conv.fault);
+            assert!(conv.scan_sent);
+            let mut buf = vec![0u8; 4096];
+            let n = (&theirs).read(&mut buf).unwrap();
+            let mut got = Vec::new();
+            codec::Decoder::new(Direction::ToChild)
+                .feed(&buf[..n], &mut |f| got.push(f))
+                .unwrap();
+            let sent: Scan = got[0].meta_as().unwrap();
+            assert!(sent.offers_descriptions_blob(), "the request offers form B");
+            // The receipt, then a form B failed line with two classes.
+            conv.step = Step::Scanned;
+            let d = |name: &str| {
+                codec::ScanClass::Vst3({
+                    let mut msg = summoner_proto::plugin::Vst3Class::default();
+                    msg.path = "/x/g.vst3".into();
+                    msg.source = Some(summoner_proto::plugin::ScanSource::Factory);
+                    msg.class_id = "0123456789abcdef0123456789abcdef".into();
+                    msg.category = "Audio Module Class".into();
+                    msg.name = name.into();
+                    msg.instantiated = Some(true);
+                    msg
+                })
+            };
+            let line = Scanned::new(
+                summoner_proto::codec::ScanFormat::Vst3,
+                "/x/g.vst3".into(),
+                codec::ScannedOutcome::Failed {
+                    failure: ScanFailure::Process,
+                    detail: "x".into(),
+                },
+                vec![d("A"), d("B")],
+            );
+            let mut fs = Vec::new();
+            codec::Decoder::new(Direction::ToHost)
+                .feed(codec::encode_scanned(&line, true).bytes(), &mut |f| {
+                    fs.push(f)
+                })
+                .unwrap();
+            conv.frame(fs.remove(0));
+            assert!(conv.fault.is_none(), "{:?}", conv.fault);
+            assert_eq!(conv.discovered.len(), 2);
+            assert!(conv.scanned.as_ref().is_some_and(|s| s.classes.is_empty()));
+        }
+        /// Half a frame, then the end: the EOF mid-frame is no fault, on either
+        /// side of the receipt, so the verdict table judges the end: a signal is `crashed {signal}`, an exit is its row. A
+        /// frame the decoder refused stays a fault. The mutant `mutant_half_frame_struck` fails here.
+        #[test]
+        fn a_half_frame_is_judged_by_the_end() {
+            let scan = Scan::new(summoner_proto::codec::ScanFormat::Vst3, "/x/g.vst3").unwrap();
+            let (mut ours, _rx, _theirs) = chan();
+            let half = || ReaderFault {
+                half_frame: true,
+                ..ReaderFault::other("EOF mid-frame".into())
+            };
+            let s = line();
+            for step in [Step::Receipt, Step::Scanned, Step::Shutdown] {
+                let mut conv = conversation(&scan, &mut ours);
+                conv.step = step;
+                conv.reader_fault(half());
+                assert!(conv.fault.is_none() && conv.half_frame, "{step:?}");
+                let sc = (step == Step::Shutdown).then_some(&s);
+                let j = |e| judge(conv.fault.clone(), true, false, Some(e), sc);
+                assert_eq!(
+                    j(ChildExit::Signaled(9)),
+                    crashed(Some(9), None),
+                    "{step:?}"
+                );
+                assert_eq!(j(ChildExit::Signaled(11)), crashed(Some(11), None));
+                assert_eq!(
+                    j(ChildExit::Exited(75)),
+                    ScanEnd::Verdict(ScanResult::Timeout {
+                        kind: TimeoutKind::Step
+                    })
+                );
+                assert_eq!(j(ChildExit::Exited(4)), ScanEnd::HostFault { exit_code: 4 });
+                assert_eq!(j(ChildExit::Exited(3)), crashed(None, Some(3)));
+                if sc.is_none() {
+                    assert_eq!(j(ChildExit::Exited(0)), crashed(None, Some(0)));
+                }
+            }
+            let mut conv = conversation(&scan, &mut ours);
+            conv.reader_fault(ReaderFault::other("a frame the decoder refused: x".into()));
+            assert!(conv.fault.as_ref().is_some_and(|f| f.after_receipt) && !conv.half_frame);
+        }
+        /// The drain never waits past its bound (a sender alive, nothing sent: an escapee holding the socket), ends at once
+        /// when every sender is gone, and writes nothing.
+        #[test]
+        fn the_drain_never_waits_past_its_bound() {
+            let scan = Scan::new(summoner_proto::codec::ScanFormat::Vst3, "/x/g.vst3").unwrap();
+            let (mut ours, _rx, theirs) = chan();
+            let mut conv = conversation(&scan, &mut ours);
+            let (tx, rx) = sync_channel::<Inbound>(INBOUND_BOUND);
+            let t = Instant::now();
+            let (took, timed_out) = conv.drain(&rx, Duration::from_millis(200));
+            assert!(timed_out && took >= Duration::from_millis(200));
+            assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+            assert!(conv.quiet && !conv.write(kind::SHUTDOWN, ID_SHUTDOWN, &serde_json::json!({})));
+            theirs.set_nonblocking(true).unwrap();
+            assert!(
+                (&theirs).read(&mut [0u8; 64]).is_err(),
+                "nothing was written to the child"
+            );
+            drop(tx);
+            let mut conv = conversation(&scan, &mut ours);
+            let (took, timed_out) = conv.drain(&rx, Duration::from_secs(5));
+            assert!(
+                !timed_out,
+                "ended at the disconnect, not the bound: {took:?}"
+            );
+        }
     }
 }

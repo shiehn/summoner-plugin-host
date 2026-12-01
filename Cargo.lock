@@ -212,12 +212,12 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "runecraft-contracts"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=13ac69be400a53d8ddaefa4ae7afdf9774c83d47#13ac69be400a53d8ddaefa4ae7afdf9774c83d47"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=80ccdd9be1f03c11b856729b95329394ea784de5#80ccdd9be1f03c11b856729b95329394ea784de5"
 
 [[package]]
 name = "runecraft-ipc"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=13ac69be400a53d8ddaefa4ae7afdf9774c83d47#13ac69be400a53d8ddaefa4ae7afdf9774c83d47"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=80ccdd9be1f03c11b856729b95329394ea784de5#80ccdd9be1f03c11b856729b95329394ea784de5"
 dependencies = [
  "libc",
  "runecraft-rt",
@@ -227,7 +227,7 @@ dependencies = [
 [[package]]
 name = "runecraft-log"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=13ac69be400a53d8ddaefa4ae7afdf9774c83d47#13ac69be400a53d8ddaefa4ae7afdf9774c83d47"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=80ccdd9be1f03c11b856729b95329394ea784de5#80ccdd9be1f03c11b856729b95329394ea784de5"
 dependencies = [
  "runecraft-contracts",
  "runecraft-ipc",
@@ -238,7 +238,7 @@ dependencies = [
 [[package]]
 name = "runecraft-rt"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=13ac69be400a53d8ddaefa4ae7afdf9774c83d47#13ac69be400a53d8ddaefa4ae7afdf9774c83d47"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=80ccdd9be1f03c11b856729b95329394ea784de5#80ccdd9be1f03c11b856729b95329394ea784de5"
 dependencies = [
  "libc",
  "loom",
