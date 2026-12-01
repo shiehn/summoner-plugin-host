@@ -219,11 +219,12 @@ exercise every failure path without installing a single third-party plugin.
 |---|---|---|
 | macOS (Apple silicon) | VST3, Audio Unit | where it runs today |
 | Windows | VST3 | in progress |
-| Linux | VST3 | in progress |
+| Linux (x86_64) | VST3 | builds and is tested in CI; real-plugin hosting not yet covered by CI |
 | Any | CLAP | planned |
 
-Plugin hosting runs on macOS today. CI covers more than that: on Linux (x86_64) it builds and tests the crates that
-do not load plugins (summoner-proto, summoner-plugin, summoner-rt, summoner, summoner-scan, summoner-testkit,
+Plugin hosting runs on macOS today. On Linux (x86_64) the host program (summoner-host) and summoner-sys build and pass
+their tests in CI; that job builds no lab plugins, so loading a real plugin on Linux is not yet covered by CI. CI also
+builds and tests, on Linux, the crates that do not load plugins (summoner-proto, summoner-plugin, summoner-rt, summoner, summoner-scan, summoner-testkit,
 summoner-sys-ui and summoner-proc). On Windows (x86_64) it compile-checks summoner-proto, summoner-rt,
 summoner-plugin and summoner, runs the tests of summoner-rt and summoner, and runs the library tests of summoner-proto
 (its quickstart example builds a macOS plugin path, so on Windows it is compiled, not run). Portable paths for

@@ -79,7 +79,8 @@ Tests that need the testkit's plugins skip, with a `SKIPPED (no lab plugins)` li
 
 ## Platform support
 
-macOS (Apple silicon) today; Windows and Linux are in progress. This program is macOS-only today (descriptor passing, mach ports, audio workgroups, AppKit editors).
+macOS (Apple silicon) and Linux (x86-64). On Linux the host program hosts VST3 only: Audio Units and editor windows are
+macOS-only (the editor answers `Unsupported`). Its tests run on Linux in CI, without lab plugins. Windows is in progress.
 
 ## Licence
 

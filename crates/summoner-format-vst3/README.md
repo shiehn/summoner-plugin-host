@@ -124,7 +124,8 @@ copied into this repository.
 
 ## Platform support
 
-macOS (Apple silicon) today; Windows and Linux are in progress. Loading is macOS-only today (bundles, the dynamic loader); VST3 is the first format planned for Windows and Linux.
+macOS (Apple silicon) and Linux (x86-64): loading goes through `summoner-sys`'s per-platform module loader. Windows is
+in progress.
 
 ## Trademarks
 
