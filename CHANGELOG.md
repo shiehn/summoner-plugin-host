@@ -4,6 +4,16 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
 
 ## Unreleased
 
+### Added
+
+- Linux (x86-64): `summoner-sys` and the host program build and run. VST3 bundles load from
+  `Contents/x86_64-linux/<name>.so` through a per-platform module loader (`dlopen` on Linux, CFBundle on macOS as
+  before), and their executable is checked to be an x86-64 ELF shared object first. Process exits are watched through a
+  pidfd and the loaded-image list comes from `dl_iterate_phdr`. Editor windows, the thread QoS class and Audio Units
+  answer a typed `Unsupported` on Linux. Other Linux architectures are refused at build time.
+- `summoner_sys::vst3::Error::Unsupported` and `summoner_sys::vst3::os::check_elf` (Linux only).
+- Linux CI tests the host program and `summoner-sys` (without lab plugins).
+
 ### Fixed
 
 - Windows: VST3 class IDs cross the SDK boundary in their canonical byte order. The SDK keeps a class ID in COM
