@@ -31,10 +31,10 @@ mod mach;
 mod reader;
 mod scan_mode;
 mod slots;
+mod transport;
 mod wire;
 
 use runecraft_ipc::bridge::MachReceive;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -434,7 +434,7 @@ fn main() {
         chain::TEST_HOLD_AFTER_RETURN
             .store(opts.hold_after_return, std::sync::atomic::Ordering::Relaxed);
     }
-    let Some(fd) = runecraft_ipc::process::unix::take_fd3() else {
+    let Some(fd) = transport::take_child_end() else {
         eprintln!("summoner-host: no descriptor 3 (run me through the bridge)");
         // Before any plugin code: `exit(2)`, not `_exit`.
         std::process::exit(2);
@@ -450,8 +450,8 @@ fn main() {
         )]
         drop(slot0);
         watch_parent(opts.parent_pid);
-        let sock = UnixStream::from(fd);
-        let w = wire::writer(sock.try_clone().expect("clone the socket"));
+        let (tx, sock) = transport::split(fd);
+        let w = wire::writer(tx);
         scan_mode::run(
             sock,
             w,
@@ -463,8 +463,8 @@ fn main() {
     let own = MachReceive::new().ok().map(Arc::new);
     watch_parent(opts.parent_pid);
 
-    let sock = UnixStream::from(fd);
-    let writer = wire::writer(sock.try_clone().expect("clone the socket"));
+    let (tx, sock) = transport::split(fd);
+    let writer = wire::writer(tx);
     let sh = Arc::new(host::Shared::new(opts, writer));
     if let Some(rx) = own.clone() {
         let sh = sh.clone();

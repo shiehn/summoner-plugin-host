@@ -24,10 +24,9 @@
 //!
 //! Exit codes: 0 after `shutdown` (or the host application's EOF), 3 orphaned, 4 a protocol error, 75 a step's
 //! deadline; a signal is a crash (the supervisor's verdict).
+use crate::transport;
 use crate::wire::{self, die, empty};
 use std::collections::VecDeque;
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use summoner_proto::codec::{self, Direction, Frame, kind};
@@ -109,37 +108,6 @@ fn send_scanned(
     f
 }
 
-/// After a header-only `scanned` ("then wait for the host application's EOF"): nothing
-/// more can follow on this connection (summoner-proto's decoder has refused the header), so the child reads and drops
-/// what arrives until the host application closes, for at most `bound`, then ends as after a shutdown. The bound is the
-/// host application's own send stall, `summoner_scan::scan::SEND_TIMEOUT` (2 s, the scan supervisor's socket write
-/// timeout): the host application's constant, never a copy. True when the host application's EOF was seen within it.
-fn wait_for_eof(sock: &UnixStream, bound: Duration) -> bool {
-    use std::io::Read;
-    let until = Instant::now() + bound;
-    let mut buf = [0u8; 4096];
-    loop {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() || sock.set_read_timeout(Some(left)).is_err() {
-            return false;
-        }
-        match (&*sock).read(&mut buf) {
-            Ok(0) => return true,
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                return false;
-            }
-            Err(_) => return true, // a reset: the host application is gone, as an EOF
-        }
-    }
-}
-
 /// The scan child's whole life: frames in on `sock`, answered on `w`. Never returns.
 /// The scan step deadline when the host application passes no `--step-ms` (it never does: the scan child's argv). In
 /// the gated scan of installed plugins, 10 000 ms timed out on 4 of 23 real VST3s that finish in
@@ -147,7 +115,7 @@ fn wait_for_eof(sock: &UnixStream, bound: Duration) -> bool {
 /// and the reply, so a hung step is still the child's own exit 75 (`timeout {step}`), not the supervisor's kill.
 pub const DEFAULT_STEP_MS: u64 = 25_000;
 
-pub fn run(sock: UnixStream, w: wire::Writer, step_ms: u64, repeat: usize) -> ! {
+pub fn run(sock: transport::Rx, w: wire::Writer, step_ms: u64, repeat: usize) -> ! {
     // the probe (this thread) at QoS utility, and what it actually got, on stderr (the supervisor keeps it).
     match (
         runecraft_rt::os::set_thread_qos_utility(),
@@ -162,7 +130,7 @@ pub fn run(sock: UnixStream, w: wire::Writer, step_ms: u64, repeat: usize) -> ! 
     }
     let mut dec = codec::Decoder::new(Direction::ToChild);
     let mut buf = vec![0u8; 64 * 1024];
-    let mut fds: VecDeque<OwnedFd> = VecDeque::new();
+    let mut fds: VecDeque<transport::Object> = VecDeque::new();
     let mut scanned = false;
     let mut steps: Option<Arc<Mutex<(String, Instant)>>> = None;
     loop {
@@ -232,7 +200,7 @@ pub fn run(sock: UnixStream, w: wire::Writer, step_ms: u64, repeat: usize) -> ! 
                         // Nothing more can follow on this connection: wait for the host application's EOF, bounded by
                         // the host application's own send stall, then close and end as after a shutdown.
                         let bound = summoner_scan::scan::SEND_TIMEOUT;
-                        let eof = wait_for_eof(&sock, bound);
+                        let eof = transport::wait_for_eof(&sock, bound);
                         eprintln!(
                             "[summoner-host] scan: {}; exiting 0",
                             if eof {
@@ -241,7 +209,7 @@ pub fn run(sock: UnixStream, w: wire::Writer, step_ms: u64, repeat: usize) -> ! 
                                 format!("no EOF within {} ms", bound.as_millis())
                             }
                         );
-                        let _ = sock.shutdown(std::net::Shutdown::Both);
+                        transport::shutdown(&sock);
                         summoner_sys::proc_exit::exit_now(0);
                     }
                 }

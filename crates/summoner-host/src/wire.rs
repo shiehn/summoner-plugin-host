@@ -1,11 +1,10 @@
 //! The control channel's write side: one writer behind a lock, so frames from the reader, the message thread and
 //! the mach thread never interleave.
-use std::io::Write;
-use std::os::unix::net::UnixStream;
+use crate::transport;
 use std::sync::{Arc, Mutex};
 use summoner_proto::codec::{self, FF_ERROR, FF_EVENT, FF_REPLY};
 
-pub type Writer = Arc<Mutex<UnixStream>>;
+pub type Writer = Arc<Mutex<transport::Tx>>;
 
 /// The protocol this child CLAIMS at `hello` (`major << 16 | minor`): the child's own statement of what it implements,
 /// never the pinned summoner-proto's `ABI_VERSION` (a pin move alone must not make the child claim a minor whose
@@ -41,14 +40,14 @@ const _: () = assert!(
         && (PROTOCOL & 0xffff) <= (summoner_proto::layout::ABI_VERSION & 0xffff)
 );
 
-pub fn writer(s: UnixStream) -> Writer {
+pub fn writer(s: transport::Tx) -> Writer {
     Arc::new(Mutex::new(s))
 }
 
 /// A failed write means the host application is gone: the reader sees EOF and exits.
 pub fn send(w: &Writer, frame: Vec<u8>) {
     if let Ok(mut s) = w.lock() {
-        let _ = s.write_all(&frame);
+        let _ = transport::write(&mut s, &frame);
     }
 }
 
@@ -222,17 +221,14 @@ pub fn empty() -> serde_json::Value {
 /// application is gone, or closed us); a control message the kernel truncated (MSG_CTRUNC: descriptors lost; the FFI
 /// crate's `InvalidData` with no OS error) is `die(4, "truncated descriptors")`.
 pub fn recv_or_exit(
-    sock: &UnixStream,
+    sock: &transport::Rx,
     buf: &mut [u8],
-    got: &mut Vec<std::os::fd::OwnedFd>,
+    got: &mut Vec<transport::Object>,
 ) -> usize {
-    match runecraft_ipc::uds::recv_with_fds(sock, buf, got) {
-        Ok(0) => summoner_sys::proc_exit::exit_now(0),
-        Ok(n) => n,
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.raw_os_error().is_none() => {
-            die(4, "truncated descriptors")
-        }
-        Err(_) => summoner_sys::proc_exit::exit_now(0),
+    match transport::receive(sock, buf, got) {
+        transport::Receive::Data(n) => n,
+        transport::Receive::PeerClosed => summoner_sys::proc_exit::exit_now(0),
+        transport::Receive::Refused => die(4, "truncated descriptors"),
     }
 }
 
@@ -247,6 +243,7 @@ pub fn die(code: i32, why: &str) -> ! {
 mod tests {
     use super::*;
     use std::io::Read;
+    use std::os::unix::net::UnixStream;
     use summoner_proto::codec::{Direction, Frame, kind};
 
     /// Every frame `f` makes the writer send, decoded as the host application decodes (and checked by its own
