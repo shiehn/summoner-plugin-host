@@ -54,12 +54,13 @@ pub fn assert_fswatch_v2(text: &str) {
 }
 
 /// The state blob hash the supervisor computes (a `Config::new` argument): SHA-256 as 64 lowercase hex digits, through
-/// runecraft-ipc's CommonCrypto binding, the same bytes as the engine's own hasher.
+/// the workspace's locked portable digest, the same bytes as the engine's own hasher.
 struct Sha256Hex;
 
 impl runecraft_contracts::digest::StateHasher for Sha256Hex {
     fn sha256_hex(&self, bytes: &[u8]) -> String {
-        runecraft_ipc::digest::Sha256::digest(bytes)
+        use sha2::Digest;
+        sha2::Sha256::digest(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
