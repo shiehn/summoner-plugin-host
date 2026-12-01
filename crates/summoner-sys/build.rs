@@ -134,6 +134,23 @@ fn vst3() {
         .include(&sdk)
         .include(manifest.join("vst3"))
         .define("RELEASE", "1");
+    // The loader's mutation checks (never in a normal build): `--cfg mutant_dlopen_global` / `mutant_dlopen_delete`
+    // reach the C++ loader as defines (see vst3/module/linux.cpp).
+    for (cfg, define) in [
+        (
+            "CARGO_CFG_MUTANT_DLOPEN_GLOBAL",
+            "SUMMONER_MUTANT_DLOPEN_GLOBAL",
+        ),
+        (
+            "CARGO_CFG_MUTANT_DLOPEN_DELETE",
+            "SUMMONER_MUTANT_DLOPEN_DELETE",
+        ),
+    ] {
+        println!("cargo:rerun-if-env-changed={cfg}");
+        if std::env::var_os(cfg).is_some() {
+            b.define(define, None);
+        }
+    }
     let module = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {
             // rustc links aarch64-apple-darwin for macOS 11.0; the shim matches it.
