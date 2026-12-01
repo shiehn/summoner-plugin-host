@@ -66,6 +66,9 @@ jobs:
       - run: ls "$SUMMONER_VST3_SDK_CACHE"/.fetch-*-vst3sdk >/dev/null 2>&1 || tools/fetch-vst3-subs.sh --superproject
       - run: cargo clippy -p summoner-host -p summoner-sys --all-targets --locked -- -D warnings
       - run: cargo clippy -p summoner-host -p summoner-sys --all-targets --locked --features summoner-host/test-hooks,summoner-proc/test-hooks -- -D warnings
+      # release_hygiene reads `cargo tree --offline --target all`: every target's crates must be in the cache, and a
+      # Linux build alone downloads only Linux's.
+      - run: cargo fetch --locked
       # The realtime arena wires its blocks (mlock). The runner's default RLIMIT_MEMLOCK (8 MiB) is below the chain
       # scratch test's working set (4 MiB buffers), so this step lifts the limit for its own shell and its children.
       - run: |
