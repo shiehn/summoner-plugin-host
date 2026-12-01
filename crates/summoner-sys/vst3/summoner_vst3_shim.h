@@ -1,7 +1,7 @@
 // The VST3 host shim's C ABI: glue only, between Rust (summoner-sys) and the pinned
 // SDK. No DSP, no policy, no state transformation; every function is noexcept and every C++ exception becomes
-// SUMMONER_VST3_THREW. Modules are loaded by absolute path only (the shim has its own CFBundle loader: the SDK's
-// module_mac.mm, which enumerates the system plugin folders, is not compiled).
+// SUMMONER_VST3_THREW. Modules are loaded by absolute path from the checked bundle.
+// The SDK's platform modules that enumerate system plugin folders are not compiled.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -13,7 +13,7 @@ extern "C" {
 #define SUMMONER_NOEXCEPT
 #endif
 
-enum { SUMMONER_VST3_OK = 0, SUMMONER_VST3_FAILED = 1, SUMMONER_VST3_THREW = 2, SUMMONER_VST3_REFUSED = 3 };
+enum { SUMMONER_VST3_OK = 0, SUMMONER_VST3_FAILED = 1, SUMMONER_VST3_THREW = 2, SUMMONER_VST3_REFUSED = 3, SUMMONER_VST3_UNSUPPORTED = 4 };
 
 /* The shim's ABI number: bumped with ANY change to a signature in this header, and checked once
    by the Rust side (crates/summoner-sys/src/vst3.rs SHIM_ABI) before any module is opened, so a hand-written extern block that

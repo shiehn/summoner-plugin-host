@@ -1,10 +1,11 @@
 // The VST3 host shim (summoner_vst3_shim.h): glue between summoner-sys and the pinned SDK. Every exported function catches
 // every exception (SUMMONER_VST3_THREW); nothing here computes audio, chooses policy or transforms state bytes.
 #include "summoner_vst3_shim.h"
+#include "module.h"
+#include "pluginterfaces/gui/iplugview.h"
 
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
-#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -17,8 +18,6 @@
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/eventlist.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
-
-#include <CoreFoundation/CoreFoundation.h>
 
 #include "fill_event.h"
 
@@ -33,6 +32,7 @@
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
+
 
 namespace {
 
@@ -108,8 +108,9 @@ int guarded(F&& f) noexcept {
     }
 }
 
-using BundleEntryFunc = bool (*)(CFBundleRef);
-using BundleExitFunc = bool (*)();
+#include "editor.h"
+
+
 
 // The host's IComponentHandler. Restarts are recorded. An edit (performEdit, from the controller: its editor, or
 // the plugin on its own) goes to the processor by value (IComponentHandler::performEdit): its value rounded to a
@@ -174,49 +175,6 @@ public:
         return kNoInterface;
     }
     uint32 PLUGIN_API addRef() override { return 1; }  // owned by the plugin record, outlives the plugin
-    uint32 PLUGIN_API release() override { return 1; }
-};
-
-// The editor's IPlugFrame: a plugin's resizeView sets the window's content size
-// through `setSize` (the editor dylib's summoner_ed_window_set_size, passed in at attach: this shim links no AppKit), then
-// confirms with onSize at the size the window now has, unless that is a same-size re-entry from inside onSize
-// (IPlugFrame::resizeView / IPlugView::onSize: a re-entry guard). Main thread only.
-using SetSizeFn = int (*)(void* window, double w, double h);
-using GetSizeFn = int (*)(void* window, double* w, double* h);
-class PlugFrame final : public IPlugFrame {
-public:
-    IPlugView* view = nullptr;
-    SetSizeFn setSize = nullptr;
-    GetSizeFn getSize = nullptr;
-    void* window = nullptr;
-    bool inOnSize = false;
-    tresult PLUGIN_API resizeView(IPlugView* v, ViewRect* r) override {
-        if (v == nullptr || r == nullptr || v != view || setSize == nullptr)
-            return kInvalidArgument;
-        double ow = 0, oh = 0;
-        if (getSize != nullptr)
-            getSize(window, &ow, &oh);
-        setSize(window, double(r->getWidth()), double(r->getHeight()));
-        double nw = r->getWidth(), nh = r->getHeight();
-        if (getSize != nullptr)
-            getSize(window, &nw, &nh);
-        if (nw != ow || nh != oh || !inOnSize) {
-            ViewRect now(0, 0, int32(nw), int32(nh));
-            inOnSize = true;
-            view->onSize(&now);
-            inOnSize = false;
-        }
-        return kResultTrue;
-    }
-    tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
-        if (FUnknownPrivate::iidEqual(iid, IPlugFrame::iid) || FUnknownPrivate::iidEqual(iid, FUnknown::iid)) {
-            *obj = static_cast<IPlugFrame*>(this);
-            return kResultOk;
-        }
-        *obj = nullptr;
-        return kNoInterface;
-    }
-    uint32 PLUGIN_API addRef() override { return 1; }  // owned by the plugin record
     uint32 PLUGIN_API release() override { return 1; }
 };
 
@@ -420,8 +378,7 @@ static HostApplication* sharedHost() {
 }
 
 struct summoner_vst3_module {
-    CFBundleRef bundle = nullptr;
-    BundleExitFunc exit = nullptr;
+    Vst3Module module;
     IPtr<IPluginFactory> factory;
     HostApplication* host = sharedHost();
 };
@@ -497,8 +454,7 @@ struct summoner_vst3_plugin {
     // Objective-C++ thread checker, and the host already keeps every call on its message thread).
     IPtr<IConnectionPoint> componentCP, controllerCP;
     ComponentHandler handler;
-    IPtr<IPlugView> view;  // the open editor's view, or null
-    PlugFrame frame;
+    Vst3Editor editor;
     // The process call's queues, events and output ring live in the wired memory
     // the Rust side hands to prepare (a LockedRegion it owns for as long as this record); the record holds the views.
     Changes changes;
@@ -524,56 +480,11 @@ int summoner_vst3_module_open(const char* abs_path, summoner_vst3_module** out, 
             return SUMMONER_VST3_REFUSED;
         }
         auto m = std::make_unique<summoner_vst3_module>();
-        CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault,
-                                                               reinterpret_cast<const UInt8*>(abs_path),
-                                                               CFIndex(std::strlen(abs_path)), true);
-        if (url == nullptr) {
-            setErr(err, cap, "cannot make a URL of the path");
-            return SUMMONER_VST3_FAILED;
-        }
-        m->bundle = CFBundleCreate(kCFAllocatorDefault, url);
-        CFRelease(url);
-        CFErrorRef e = nullptr;
-        if (m->bundle == nullptr || !CFBundleLoadExecutableAndReturnError(m->bundle, &e)) {
-            std::string why = "cannot load the bundle";
-            if (e != nullptr) {
-                if (CFStringRef s = CFErrorCopyDescription(e)) {
-                    char buf[512];
-                    if (CFStringGetCString(s, buf, sizeof(buf), kCFStringEncodingUTF8))
-                        why = buf;
-                    CFRelease(s);
-                }
-                CFRelease(e);
-            }
-            if (m->bundle != nullptr)
-                CFRelease(m->bundle);
+        std::string why;
+        if (auto* factory = m->module.open(abs_path, why)) {
+            m->factory = owned(factory);
+        } else {
             setErr(err, cap, why);
-            return SUMMONER_VST3_FAILED;
-        }
-        auto fn = [&](const char* name) {
-            CFStringRef s = CFStringCreateWithCString(kCFAllocatorDefault, name, kCFStringEncodingASCII);
-            void* p = CFBundleGetFunctionPointerForName(m->bundle, s);
-            CFRelease(s);
-            return p;
-        };
-        auto entry = reinterpret_cast<BundleEntryFunc>(fn("bundleEntry"));
-        m->exit = reinterpret_cast<BundleExitFunc>(fn("bundleExit"));
-        auto getFactory = reinterpret_cast<GetFactoryProc>(fn("GetPluginFactory"));
-        if (entry == nullptr || m->exit == nullptr || getFactory == nullptr) {
-            CFRelease(m->bundle);
-            setErr(err, cap, "the bundle lacks bundleEntry, bundleExit or GetPluginFactory");
-            return SUMMONER_VST3_FAILED;
-        }
-        if (!entry(m->bundle)) {
-            CFRelease(m->bundle);
-            setErr(err, cap, "bundleEntry failed");
-            return SUMMONER_VST3_FAILED;
-        }
-        m->factory = owned(getFactory());
-        if (!m->factory) {
-            m->exit();
-            CFRelease(m->bundle);
-            setErr(err, cap, "GetPluginFactory returned null");
             return SUMMONER_VST3_FAILED;
         }
         *out = m.release();
@@ -586,10 +497,7 @@ void summoner_vst3_module_close(summoner_vst3_module* m) noexcept {
         return;
     try {
         m->factory = nullptr;
-        if (m->exit != nullptr)
-            m->exit();
-        if (m->bundle != nullptr)
-            CFRelease(m->bundle);
+        m->module.close();
     } catch (...) {
     }
     delete m;
@@ -953,74 +861,19 @@ int summoner_vst3_controller_set_param(summoner_vst3_plugin* p, uint32_t id, dou
 }
 
 int summoner_vst3_editor_create(summoner_vst3_plugin* p, int32_t* w, int32_t* h, int32_t* resizable) noexcept {
-    return guarded([&] {
-        if (!p->controller || p->view)
-            return SUMMONER_VST3_REFUSED;
-        IPlugView* v = p->controller->createView(ViewType::kEditor);
-        if (v == nullptr)
-            return SUMMONER_VST3_REFUSED;
-        IPtr<IPlugView> view = owned(v);
-        if (view->isPlatformTypeSupported(kPlatformTypeNSView) != kResultTrue)
-            return SUMMONER_VST3_REFUSED;
-        ViewRect r{};
-        if (view->getSize(&r) != kResultOk)
-            r = ViewRect(0, 0, 400, 300);
-        *w = std::max(r.getWidth(), 10);
-        *h = std::max(r.getHeight(), 10);
-        *resizable = view->canResize() == kResultTrue ? 1 : 0;
-        p->view = view;
-        return SUMMONER_VST3_OK;
-    });
+    return p->editor.create(p->controller.get(), w, h, resizable);
 }
 
-int summoner_vst3_editor_attach(summoner_vst3_plugin* p, void* nsview, void* set_size, void* get_size, void* window) noexcept {
-    return guarded([&] {
-        if (!p->view || nsview == nullptr)
-            return SUMMONER_VST3_FAILED;
-        p->frame.view = p->view.get();
-        p->frame.setSize = reinterpret_cast<SetSizeFn>(set_size);
-        p->frame.getSize = reinterpret_cast<GetSizeFn>(get_size);
-        p->frame.window = window;
-        p->view->setFrame(&p->frame);
-        return p->view->attached(nsview, kPlatformTypeNSView) == kResultOk ? SUMMONER_VST3_OK : SUMMONER_VST3_FAILED;
-    });
+int summoner_vst3_editor_attach(summoner_vst3_plugin* p, void* parent, void* set_size, void* get_size, void* window) noexcept {
+    return p->editor.attach(parent, set_size, get_size, window);
 }
 
 int summoner_vst3_editor_user_resize(void* ctx, int phase, double* w, double* h) noexcept {
-    auto* p = static_cast<summoner_vst3_plugin*>(ctx);
-    try {
-        if (!p->view)
-            return 0;
-        ViewRect r(0, 0, int32(*w), int32(*h));
-        if (phase == 0) {
-            if (p->view->canResize() != kResultTrue)
-                return 0;
-            p->view->checkSizeConstraint(&r);
-            *w = r.getWidth();
-            *h = r.getHeight();
-            return 1;
-        }
-        p->frame.inOnSize = true;
-        p->view->onSize(&r);
-        p->frame.inOnSize = false;
-        return 1;
-    } catch (...) {
-        p->frame.inOnSize = false;
-        return 0;
-    }
+    return static_cast<summoner_vst3_plugin*>(ctx)->editor.resize(phase, w, h);
 }
 
 int summoner_vst3_editor_close(summoner_vst3_plugin* p) noexcept {
-    const int r = guarded([&] {
-        if (!p->view)
-            return SUMMONER_VST3_REFUSED;
-        p->view->removed();
-        p->view->setFrame(nullptr);
-        return SUMMONER_VST3_OK;
-    });
-    p->view = nullptr;  // released here, after removed()
-    p->frame = PlugFrame{};
-    return r;
+    return p->editor.close();
 }
 
 int32_t summoner_vst3_plugin_flush_outputs(summoner_vst3_plugin* p) noexcept {

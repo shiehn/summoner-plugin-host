@@ -255,6 +255,13 @@ unsafe extern "C" {
     fn summoner_vst3_free(data: *mut u8);
 }
 
+#[cfg(target_os = "linux")]
+#[path = "vst3/linux.rs"]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "vst3/macos.rs"]
+mod platform;
+
 /// A shim call that did not succeed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -264,6 +271,15 @@ pub enum Error {
     Refused,
     /// A C++ exception escaped the plugin and was caught at the boundary.
     Threw,
+    /// This platform does not implement the requested capability.
+    #[cfg(target_os = "linux")]
+    Unsupported,
+}
+
+/// Linux-specific VST3 executable qualification.
+#[cfg(target_os = "linux")]
+pub mod os {
+    pub use super::platform::check_elf;
 }
 
 fn check(rc: i32) -> Result<(), Error> {
@@ -271,7 +287,7 @@ fn check(rc: i32) -> Result<(), Error> {
         OK => Ok(()),
         THREW => Err(Error::Threw),
         REFUSED => Err(Error::Refused),
-        _ => Err(Error::Failed(String::new())),
+        _ => Err(platform::other_status(rc)),
     }
 }
 

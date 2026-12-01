@@ -133,16 +133,30 @@ fn vst3() {
         .std("c++17")
         .include(&sdk)
         .include(manifest.join("vst3"))
-        .define("RELEASE", "1")
-        // rustc links aarch64-apple-darwin for macOS 11.0; the shim matches it.
-        .flag("-mmacosx-version-min=11.0")
-        .warnings(false)
-        .file(manifest.join("vst3/shim.cpp"));
+        .define("RELEASE", "1");
+    let module = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("macos") => {
+            // rustc links aarch64-apple-darwin for macOS 11.0; the shim matches it.
+            b.flag("-mmacosx-version-min=11.0");
+            "macos.cpp"
+        }
+        Ok("linux") if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") => {
+            "linux.cpp"
+        }
+        _ => panic!("no VST3 module loader for this target"),
+    };
+    b.warnings(false)
+        .file(manifest.join("vst3/shim.cpp"))
+        .file(manifest.join("vst3/module").join(module));
     for f in SDK_FILES {
         b.file(Path::new(&sdk).join(f));
     }
     b.compile("summoner_vst3_shim");
-    println!("cargo:rustc-link-lib=framework=CoreFoundation");
+    match module {
+        "macos.cpp" => println!("cargo:rustc-link-lib=framework=CoreFoundation"),
+        "linux.cpp" => println!("cargo:rustc-link-lib=dl"),
+        _ => unreachable!(),
+    }
     println!("cargo:rustc-env=SUMMONER_VST3_SDK_ROOT={sdk}");
     for p in [
         "vst3",

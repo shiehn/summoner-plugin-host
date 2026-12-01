@@ -13,7 +13,7 @@
 //! - [`bundle`]: the development gate (no `unsafe`): only the lab's own bundles reach either loader, checked before they
 //!   are opened and again after they are loaded.
 //! - [`images`]: the post-load check's portable types (the loaded images, the system rule, the foreign list).
-//! - [`dyld`]: the loaded-image list the post-load check reads (macOS's body of [`images::loaded`]).
+//! - `dyld` (macOS): the loaded-image list the post-load check reads (macOS's body of [`images::loaded`]).
 //! - [`editor`] (feature `editor`): the plugin editor windows, in a dylib of their own loaded on first use.
 //! - [`proc_exit`]: the immediate exit (`_exit`), the way the child always ends: no `atexit` handlers, no plugin's
 //!   static destructors.
@@ -30,8 +30,9 @@ pub mod alloc_count;
 pub mod au;
 pub mod bundle;
 pub mod crash;
+#[cfg(target_os = "macos")]
 pub mod dyld;
-#[cfg(feature = "editor")]
+#[cfg(any(target_os = "linux", all(target_os = "macos", feature = "editor")))]
 pub mod editor;
 pub mod exit_watch;
 pub mod images;

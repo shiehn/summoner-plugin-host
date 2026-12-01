@@ -36,7 +36,7 @@
 //!   made with `SUMMONER_DEV_PLUGIN_ROOTS`, fenced lexically to the development fence and the development gate's walk of the inside. The
 //!   post-load check below is kept. Turning it on for real plugin folders is a separate, deliberate decision.
 //!
-//! No `unsafe` in this module: `std::fs::symlink_metadata` is the `lstat`; the image list is [`crate::dyld`].
+//! No `unsafe` in this module: `std::fs::symlink_metadata` is the `lstat`; the image list is [`crate::images`].
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -186,7 +186,7 @@ const fn unfenced() -> bool {
 }
 
 /// The segments of a plain absolute path, or `None` (relative, `.` / `..` / empty segments, a trailing `/`).
-fn lexical_segments(p: &str) -> Option<Vec<&str>> {
+pub(crate) fn lexical_segments(p: &str) -> Option<Vec<&str>> {
     let rest = p.strip_prefix('/')?;
     let segs: Vec<&str> = rest.split('/').collect();
     segs.iter()
@@ -689,18 +689,22 @@ enum Verdict {
 /// The post-load decision, pure: the images new since `before` that lie outside `bundle` and the system's own
 /// (`/System/Library/`, `/usr/lib/`, plain paths only) are foreign; if no loaded image is inside the bundle, its
 /// executable was not loaded (a swap between the check and the load), which is a STOP in every build.
-fn judge(before: &[String], after: &[String], bundle: &Path, report_only: bool) -> Verdict {
+fn judge(
+    before: &[String],
+    after: &[String],
+    bundle: &Path,
+    has_executable: bool,
+    report_only: bool,
+    system: impl Fn(&str) -> bool,
+) -> Verdict {
     let inside = |img: &str| Path::new(img).starts_with(bundle) && lexical_segments(img).is_some();
-    let system = |img: &str| {
-        crate::images::is_system_image(Path::new(img)) && lexical_segments(img).is_some()
-    };
     let mut bad: Vec<String> = after
         .iter()
         .filter(|i| !before.contains(i))
-        .filter(|i| !inside(i) && !system(i))
+        .filter(|i| !inside(i) && !(lexical_segments(i).is_some() && system(i)))
         .cloned()
         .collect();
-    if !after.iter().any(|i| inside(i)) {
+    if !has_executable {
         bad.push("(the bundle's executable is not among the loaded images)".into());
         return Verdict::Stop(bad);
     }
@@ -719,10 +723,22 @@ pub fn foreign_images() -> u64 {
 
 /// The images loaded before this process's first [`LoadCheck::begin`] (or its first [`process_images_clean`]): what
 /// was there before any plugin code could run.
-static FIRST: OnceLock<Vec<String>> = OnceLock::new();
+static FIRST: OnceLock<Vec<crate::images::Image>> = OnceLock::new();
 
-fn first_images() -> &'static [String] {
-    FIRST.get_or_init(crate::dyld::images)
+fn first_images() -> std::io::Result<&'static [crate::images::Image]> {
+    if let Some(images) = FIRST.get() {
+        return Ok(images);
+    }
+    let images = crate::images::snapshot()?;
+    Ok(FIRST.get_or_init(|| images))
+}
+
+fn failed_observation(error: &std::io::Error) -> String {
+    format!("could not verify loaded images: {error}")
+}
+
+fn foreign_observation(error: std::io::Error) -> crate::images::ForeignImages {
+    crate::images::ForeignImages(vec![PathBuf::from(failed_observation(&error))])
 }
 
 /// The two recorders a test may inject (`testkit/plugins/fswatch`, `testkit/plugins/lookwatch`).
@@ -741,7 +757,7 @@ const RECORDERS: [&str; 2] = [
 ///
 /// Anything else, under `target.noindex/plugins` outside the format roots included, is listed in the `Err`.
 pub fn process_images_clean() -> Result<(), crate::images::ForeignImages> {
-    let first = first_images();
+    let first = first_images().map_err(foreign_observation)?;
     let me = std::env::current_exe().ok();
     let roots: Vec<PathBuf> = [Format::Au, Format::Vst3]
         .into_iter()
@@ -749,12 +765,7 @@ pub fn process_images_clean() -> Result<(), crate::images::ForeignImages> {
         .chain(pinned_root())
         .collect();
     let plugins = allowed_root(Format::Au).and_then(|r| r.parent().map(Path::to_path_buf));
-    let inserted: Vec<String> = std::env::var("DYLD_INSERT_LIBRARIES")
-        .unwrap_or_default()
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
+    let inserted = crate::images::recorder_paths();
     let recorder = |img: &str| {
         let p = Path::new(img);
         lexical_segments(img).is_some()
@@ -763,19 +774,22 @@ pub fn process_images_clean() -> Result<(), crate::images::ForeignImages> {
             && p.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| RECORDERS.contains(&n))
-            && first.iter().any(|f| f == img)
+            && first.iter().any(|f| f.path == img)
     };
-    let bad: Vec<String> = crate::dyld::images()
+    let bad: Vec<String> = crate::images::snapshot()
+        .map_err(foreign_observation)?
         .into_iter()
-        .filter(|img| {
+        .filter(|image| {
+            let img = &image.path;
             let p = Path::new(img);
             let plain = lexical_segments(img).is_some();
             let ok = me.as_deref() == Some(p)
                 || (plain && roots.iter().any(|r| p.starts_with(r)))
-                || (plain && crate::images::is_system_image(p))
+                || (plain && crate::images::trusted_system(image))
                 || recorder(img);
             !ok
         })
+        .map(|image| image.path)
         .collect();
     if bad.is_empty() {
         Ok(())
@@ -793,7 +807,7 @@ pub fn stops() -> u64 {
 
 /// The images dyld had loaded before a bundle's load: [`LoadCheck::finish`] compares.
 pub struct LoadCheck {
-    before: Vec<String>,
+    before: Vec<crate::images::Image>,
 }
 
 impl LoadCheck {
@@ -807,10 +821,9 @@ impl LoadCheck {
         if stops() > 0 {
             return Err("STOP earlier in this process: no further plugin load".into());
         }
-        first_images(); // the pre-plugin snapshot, taken at the first begin
-        Ok(LoadCheck {
-            before: crate::dyld::images(),
-        })
+        first_images().map_err(|error| failed_observation(&error))?;
+        let before = crate::images::snapshot().map_err(|error| failed_observation(&error))?;
+        Ok(LoadCheck { before })
     }
 
     /// After the load: `Err` (and a STOP counted) if none of the loaded images is inside the bundle, or, in a lab
@@ -818,7 +831,35 @@ impl LoadCheck {
     /// reported on stderr and counted, and the load stands (`report_only`).
     pub fn finish(self, b: &Bundle) -> Result<(), crate::Error> {
         let why = || -> Result<(), String> {
-            match judge(&self.before, &crate::dyld::images(), &b.path, report_only()) {
+            let verdict = match crate::images::snapshot() {
+                Ok(after) => {
+                    let has_executable = crate::images::bundle_executable(&b.path, &after);
+                    let before_paths = after
+                        .iter()
+                        .filter(|image| self.before.contains(image))
+                        .map(|image| image.path.clone())
+                        .collect::<Vec<_>>();
+                    let after_paths = after
+                        .iter()
+                        .map(|image| image.path.clone())
+                        .collect::<Vec<_>>();
+                    judge(
+                        &before_paths,
+                        &after_paths,
+                        &b.path,
+                        has_executable,
+                        report_only(),
+                        |name| {
+                            after
+                                .iter()
+                                .find(|image| image.path == name)
+                                .is_some_and(crate::images::trusted_system)
+                        },
+                    )
+                }
+                Err(error) => Verdict::Stop(vec![failed_observation(&error)]),
+            };
+            match verdict {
                 Verdict::Clean => Ok(()),
                 Verdict::Report(foreign) => {
                     FOREIGN.fetch_add(foreign.len() as u64, Ordering::SeqCst);
@@ -928,10 +969,18 @@ mod tests {
         let before = v(&["/usr/lib/libSystem.B.dylib", "/opt/old/libalready.dylib"]);
         let exe = "/Library/Audio/Plug-Ins/VST3/Some.vst3/Contents/MacOS/Some";
         let fw = "/Library/Frameworks/Vendor.framework/Versions/A/Vendor";
-        let sys = "/System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate";
+        let sys = "/usr/lib/system-math";
         let after = |xs: &[&str]| [before.clone(), v(xs)].concat();
         for shipped in [true, false] {
-            let j = |xs: &[&str]| judge(&before, &after(xs), b, shipped);
+            let j = |xs: &[&str]| {
+                let after = after(xs);
+                let present = after
+                    .iter()
+                    .any(|i| Path::new(i).starts_with(b) && lexical_segments(i).is_some());
+                judge(&before, &after, b, present, shipped, |image| {
+                    image.starts_with("/usr/lib/")
+                })
+            };
             assert_eq!(j(&[exe]), Verdict::Clean, "the bundle's own");
             assert_eq!(j(&[exe, sys]), Verdict::Clean, "and the system's");
             let foreign = j(&[exe, sys, fw]);
