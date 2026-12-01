@@ -10,6 +10,10 @@ use linux as os;
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as os;
 
 /// A kernel watch on one process, ready once the process exits.
 pub struct ExitWatch {

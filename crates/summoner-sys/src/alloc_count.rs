@@ -3,11 +3,19 @@
 //! [`arm`] says so and nothing is counted.
 use std::ffi::c_void;
 
+/// The injected counter's symbol `name` (unix: `dlsym`; Windows: none, the counter is never injected there).
 fn symbol(name: &std::ffi::CStr) -> Option<*mut c_void> {
-    // SAFETY: dlsym with RTLD_DEFAULT and a NUL-terminated name only looks a symbol up.
-    let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-    (!p.is_null()).then_some(p)
+    os::symbol(name)
 }
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as os;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as os;
 
 /// Starts counting allocations made on this thread; false when the counter is not injected.
 pub fn arm() -> bool {

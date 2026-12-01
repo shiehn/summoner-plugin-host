@@ -479,6 +479,7 @@ dependencies = [
  "libc",
  "runecraft-rt",
  "summoner-proto",
+ "windows-sys",
 ]
 
 [[package]]

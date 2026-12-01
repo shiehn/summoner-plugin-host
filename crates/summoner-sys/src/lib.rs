@@ -34,6 +34,9 @@ pub mod crash;
 pub mod editor;
 pub mod exit_watch;
 pub mod images;
+/// Windows: the kill-on-close job check (the host program's orphan rule there).
+#[cfg(windows)]
+pub mod job;
 pub mod num;
 pub mod proc_exit;
 pub mod qos;

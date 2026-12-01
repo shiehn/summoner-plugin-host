@@ -3,6 +3,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
 
 /// A thread's QoS class (`qos_class_t`, `sys/qos.h`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,3 +35,5 @@ pub fn current() -> std::io::Result<(Qos, i32)> {
 use linux::current as platform_current;
 #[cfg(target_os = "macos")]
 use macos::current as platform_current;
+#[cfg(windows)]
+use windows::current as platform_current;
