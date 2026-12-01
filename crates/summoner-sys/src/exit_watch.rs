@@ -32,7 +32,8 @@ impl ExitWatch {
     }
 }
 
-#[cfg(test)]
+// unix: it spawns `/bin/sleep` (the Windows twin is exit_watch/windows.rs's).
+#[cfg(all(test, unix))]
 mod tests {
     use crate::exit_watch::ExitWatch;
     use std::time::{Duration, Instant};

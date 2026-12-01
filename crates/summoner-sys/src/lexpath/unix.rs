@@ -1,6 +1,8 @@
 //! unix: `/a/b` (the gate's original text rules, moved unchanged from bundle.rs).
 use std::path::PathBuf;
 
+pub(super) const ROOT_SEGS: usize = 0;
+
 pub(super) const SEP: char = '/';
 
 pub(super) fn segments(p: &str) -> Option<Vec<&str>> {

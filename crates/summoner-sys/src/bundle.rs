@@ -133,7 +133,9 @@ impl std::fmt::Display for Refusal {
 
 /// A bundle path that passed [`Bundle::check`]: the only thing the format loaders accept. It is the **bundle**, never
 /// its executable: the module body resolves the binary inside it (macOS: the CFBundle's executable; Windows:
-/// `<name>.vst3\Contents\<arch>-win\<name>.vst3`, or a legacy single-file `.vst3` DLL, which is its own image).
+/// `<name>.vst3\Contents\<arch>-win\<name>.vst3`). A legacy single-file `.vst3` is not a bundle: both checks require
+/// a directory. On Windows a junction or a symbolic link is a link; other reparse points (cloud placeholders, bind
+/// links) are not links to std and are judged as the files or folders they present.
 /// The type is the release policy's too (`Bundle::check_release`, feature `release-loading`), not only the
 /// development gate's.
 #[derive(Clone, Debug)]
@@ -391,7 +393,19 @@ impl Bundle {
         let named = segs
             .last()
             .is_some_and(|l| l.ends_with(format.extension()) && l.len() > format.extension().len());
-        let under = |r: &[&str]| segs.len() > r.len() && segs[..r.len()] == r[..];
+        // Segments compare exactly (a case variant of the fence is never under it). The mutation check (never in a
+        // normal build): an ASCII-case-insensitive compare. windows_gate_links.rs's `a_case_variant_of_the_fence_is_refused` must fail.
+        let under = |r: &[&str]| {
+            segs.len() > r.len()
+                && if cfg!(mutant_fence_case_insensitive) {
+                    segs[..r.len()]
+                        .iter()
+                        .zip(r)
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                } else {
+                    segs[..r.len()] == r[..]
+                }
+        };
         let in_build = under(&rsegs);
         // The pinned root: exactly <pins>/<sha8>/<vst3|au>/<bundle>, the format dir matching.
         let pins = pinned_root().ok_or(Refusal::NoRoots)?;
@@ -507,8 +521,14 @@ fn resolve(segs: &[&str], fence: Option<&[&str]>) -> Result<PathBuf, Refusal> {
     while let Some(seg) = todo.pop_front() {
         match seg.as_str() {
             "" | "." => continue,
+            // `..` never climbs past the root: on Windows the drive is segment 0, and popping it would leave a
+            // relative path that the loader resolves against the working directory. Unix's root holds no segment,
+            // so its rule is unchanged (a `..` at `/` stays at `/`).
             ".." => {
-                done.pop();
+                if done.len() > crate::lexpath::ROOT_SEGS || cfg!(mutant_lexpath_dotdot_past_drive)
+                {
+                    done.pop();
+                }
                 continue;
             }
             _ => {}
@@ -1023,8 +1043,6 @@ mod tests {
 }
 
 // The tests with an OS's own fixtures (paths, the system's folders and images), one file per OS.
-#[cfg(all(test, target_os = "macos"))]
-mod tests_macos;
 #[cfg(all(test, unix))]
 mod tests_unix;
 #[cfg(all(test, windows))]

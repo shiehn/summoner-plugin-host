@@ -194,3 +194,77 @@ fn paths_out_of_the_lab_are_refused() {
         assert_eq!(check(&p), Err(want), "{}", p.display());
     }
 }
+
+/// A module loaded through a junction is listed by the file actually mapped, not by the path given to the loader:
+/// a junction swapped between the gate's check and the load cannot pass the post-load image check. The module is a
+/// copy of a system library under a lab name (no plugin is loaded).
+/// `--cfg mutant_images_loader_name` must fail this.
+#[test]
+fn a_module_loaded_through_a_junction_is_listed_by_its_real_file() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    let root = repo().join(format!(
+        r"target.noindex\module-swap-{}",
+        std::process::id()
+    ));
+    let _clean = Cleanup(vec![root.join("link"), root.clone()]);
+    let real = root.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let sys = std::env::var("SystemRoot").expect("SystemRoot");
+    let dll = real.join("summoner-swapcheck.dll");
+    std::fs::copy(Path::new(&sys).join(r"System32\version.dll"), &dll).unwrap();
+    let link = root.join("link");
+    junction(&link, &real);
+    let via = link.join("summoner-swapcheck.dll");
+    let wide: Vec<u16> = via.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a NUL-terminated path; the module is freed below.
+    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+    assert!(!module.is_null(), "{}", std::io::Error::last_os_error());
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let listed: Vec<String> = summoner_sys::images::try_loaded()
+        .expect("the module list")
+        .iter()
+        .map(|p| lower(p))
+        .collect();
+    // SAFETY: the module loaded above, freed once.
+    unsafe { FreeLibrary(module) };
+    assert!(
+        listed.contains(&lower(&dll)),
+        "the real file is listed: {listed:?}"
+    );
+    assert!(
+        !listed.iter().any(|p| p.starts_with(&lower(&link))),
+        "never the junction's path: {listed:?}"
+    );
+}
+
+/// The development fence compares segments exactly: a real bundle reached by a case variant of the fence (the same
+/// folder on a case-insensitive file system) is refused lexically, while its own spelling is admitted.
+/// `--cfg mutant_fence_case_insensitive` must fail this.
+#[cfg(not(feature = "release-loading"))]
+#[test]
+fn a_case_variant_of_the_fence_is_refused() {
+    let fence = summoner_sys::bundle::dev_fence().expect("built in the lab env");
+    let root = summoner_sys::bundle::allowed_root(Format::Vst3).expect("built in the lab env");
+    let tree = root.join(format!("case-test-{}", std::process::id()));
+    let _clean = Cleanup(vec![tree.clone()]);
+    let good = tree.join("good.vst3");
+    bundle(&good);
+    assert_eq!(check(&good), Ok(good.clone()), "the control");
+    let s = good.to_str().unwrap();
+    assert!(s.starts_with(fence), "{s} under {fence}");
+    let flipped: String = fence
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    let variant = PathBuf::from(format!("{flipped}{}", &s[fence.len()..]));
+    assert!(std::fs::metadata(&variant).is_ok(), "the same folder");
+    assert_eq!(check(&variant), Err(Refusal::OutsideRoot));
+}

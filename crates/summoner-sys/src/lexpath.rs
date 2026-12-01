@@ -16,6 +16,10 @@ use windows as os;
 /// The separator of this OS's paths.
 pub(crate) const SEP: char = os::SEP;
 
+/// How many leading segments name the root (unix: none, `/` is implicit; Windows: the drive). `..` never pops them.
+#[cfg_attr(not(feature = "release-loading"), allow(dead_code))]
+pub(crate) const ROOT_SEGS: usize = os::ROOT_SEGS;
+
 /// The segments of a plain absolute path (no empty, `.` or `..` segment, no trailing separator), or `None`.
 pub(crate) fn segments(p: &str) -> Option<Vec<&str>> {
     os::segments(p)

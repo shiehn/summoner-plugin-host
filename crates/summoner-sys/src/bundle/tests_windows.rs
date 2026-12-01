@@ -185,3 +185,16 @@ fn outside_the_root_is_refused_lexically() {
         Refusal::OutsideRoot
     );
 }
+
+/// `..` never climbs past the drive: at the root it stays there, as Windows itself resolves `C:\..`, so the result
+/// is always a drive path, never a relative one the loader would look up in the working directory.
+/// `--cfg mutant_lexpath_dotdot_past_drive` must fail this.
+#[cfg(feature = "release-loading")]
+#[test]
+fn dot_dot_never_climbs_past_the_drive() {
+    let sys = std::env::var("SystemRoot").expect("SystemRoot");
+    let segs = crate::lexpath::segments(&sys).expect("a plain drive path");
+    let mut climb = vec![segs[0], "..", "..", ".."];
+    climb.extend_from_slice(&segs[1..]);
+    assert_eq!(resolve(&climb, None), Ok(PathBuf::from(&sys)));
+}
