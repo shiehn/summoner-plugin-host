@@ -26,10 +26,20 @@
 //! to the default action; the handler's own stack is not trusted twice.
 //!
 //! **The alternate stack's limit.** The handler runs on the thread's alternate signal stack (`SA_ONSTACK`), which
-//! Rust's std gives every thread *it* creates (and the main thread), so a stack overflow there is logged. A thread a
+//! Rust's std gives every thread *it* creates (and the main thread), so a stack overflow there is logged. On Linux,
+//! std's stack is 8 KiB, too small for the handler and a nested fault's second signal frame on a CPU with a large
+//! extended register state, so arming the handler gives the arming thread a 64 KiB alternate stack (`crash/linux.rs`);
+//! other threads keep std's. A thread a
 //! plugin creates itself (`pthread_create`) has no alternate stack: a stack overflow on it faults again inside the
 //! handler and the kernel ends the process without a log. A fix (a `sigaltstack` per foreign thread, installed by a
 //! `pthread_create` interposer or at the thread's first call into the host) is future work, if a real plugin shows it.
+#[cfg(target_os = "linux")]
+#[path = "crash/linux.rs"]
+mod alt_stack;
+#[cfg(target_os = "macos")]
+#[path = "crash/macos.rs"]
+mod alt_stack;
+
 use std::cell::UnsafeCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -411,6 +421,7 @@ pub fn install_to_stderr() {
 
 fn arm() {
     prime();
+    alt_stack::ensure();
     for sig in SIGNALS {
         // SAFETY: an all-zero sigaction is a valid starting value (no flags, empty mask) that is filled in before use;
         // `handler` is an `extern "C" fn(c_int)`, the shape sa_sigaction takes without SA_SIGINFO.

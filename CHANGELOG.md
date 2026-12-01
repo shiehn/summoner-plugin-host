@@ -21,8 +21,9 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   way out and a class ID is converted back before `createInstance`. macOS and Linux are unchanged (the identity),
   and stored class IDs keep their bytes.
 - Linux: a fatal signal raised inside the crash handler now dies of that second signal with one log, as documented.
-  The handler's buffers moved off the 8 KiB alternate signal stack into one static, so a nested fault no longer
-  overflows it.
+  The handler's buffers moved off the 8 KiB alternate signal stack into one static, and arming the handler gives the
+  arming thread a 64 KiB alternate stack: on a CPU with a large extended register state (AVX-512), two kernel signal
+  frames alone could fill std's 8 KiB.
 - `summoner-sys`'s quickstart accepts the typed `Unsupported` that `qos::current()` returns on Linux.
 - The build-time dev plugin roots (`SUMMONER_DEV_PLUGIN_ROOTS`) accept Windows paths: entries are separated by the
   target's own path-list separator, so a drive letter is no longer read as two entries.
