@@ -98,8 +98,8 @@ cargo run -p summoner-testproc --example summoner_testproc_quickstart
 
 ## Platform support
 
-macOS (Apple silicon) and Linux (x86-64); Windows is in progress. The double itself is plain Rust; its crash knobs use
-`summoner-sys`.
+macOS (Apple silicon). On Linux (x86-64) it builds with the host program's test hooks; its own tests run on macOS
+only. Windows is in progress. The double itself is plain Rust; its crash knobs use `summoner-sys`.
 
 ## Licence
 

@@ -6,13 +6,26 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
 
 ### Added
 
-- Linux (x86-64): `summoner-sys` and the host program build and run. VST3 bundles load from
-  `Contents/x86_64-linux/<name>.so` through a per-platform module loader (`dlopen` on Linux, CFBundle on macOS as
-  before), and their executable is checked to be an x86-64 ELF shared object first. Process exits are watched through a
-  pidfd and the loaded-image list comes from `dl_iterate_phdr`. Editor windows, the thread QoS class and Audio Units
-  answer a typed `Unsupported` on Linux. Other Linux architectures are refused at build time.
-- `summoner_sys::vst3::Error::Unsupported` and `summoner_sys::vst3::os::check_elf` (Linux only).
+- Linux (x86-64): `summoner-sys` and the host program build, and their tests pass in CI; loading a real plugin on
+  Linux is not yet covered by CI. VST3 bundles load from `Contents/x86_64-linux/<name>.so` through a per-platform
+  module loader (`dlopen` with `RTLD_LOCAL | RTLD_NODELETE` on Linux, so a plugin's code stays mapped after it is
+  closed; CFBundle on macOS as before). Process exits are watched through a pidfd. The loaded-image list comes from
+  the loader (`dl_iterate_phdr`) checked against `/proc/self/maps`, and an image is matched to the bundle's executable
+  by its file identity (device and inode), never by its path's text. System libraries are trusted under `/usr/lib`,
+  `/usr/lib64`, `/lib` and `/lib64`, reached without symbolic links and owned by root. Editor windows (`editor::dylib_path` included),
+  the thread QoS class and Audio Units answer a typed `Unsupported` on Linux. Other Linux architectures are refused
+  at build time.
+- `summoner_sys::vst3::check_executable`: checks a bundle's executable before it is loaded (on Linux, a little-endian
+  x86-64 ELF shared object; on macOS a typed `Unsupported`, since the probe checks Mach-O slices itself).
+- `summoner_sys::vst3::Error::Unsupported`, on every platform.
+- `summoner_sys::images::try_loaded`: the loaded images, or the error that kept them from being observed.
 - Linux CI tests the host program and `summoner-sys` (without lab plugins).
+
+### Changed
+
+- `summoner_sys::images::loaded` is replaced by `try_loaded`, which returns the observation error instead of
+  panicking.
+- `summoner_sys::dyld` is no longer public: it is macOS's body of the loaded-image list (`images::try_loaded`).
 
 ### Fixed
 
@@ -20,10 +33,12 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   field order on Windows (Data1, Data2 and Data3 little-endian), so the factory's class IDs are converted on the
   way out and a class ID is converted back before `createInstance`. macOS and Linux are unchanged (the identity),
   and stored class IDs keep their bytes.
-- Linux: a fatal signal raised inside the crash handler now dies of that second signal with one log, as documented.
-  The handler's buffers moved off the 8 KiB alternate signal stack into one static, and arming the handler gives the
-  arming thread a 64 KiB alternate stack: on a CPU with a large extended register state (AVX-512), two kernel signal
-  frames alone could fill std's 8 KiB.
+- Linux: a fatal signal raised inside the crash handler, on the thread that armed the handler, now dies of that
+  second signal with one log, as documented. The handler's buffers moved off the alternate signal stack into one
+  static, and arming the handler gives the arming thread an alternate stack sized for two kernel signal frames and the
+  handler (at least 64 KiB): on a CPU with AMX, one frame is about 12 KiB and std's stack holds only one. Other
+  threads keep std's stack, so a nested fault there can still end in the kernel's SIGSEGV (the one log is still
+  written); arming every thread is future work.
 - `summoner-sys`'s quickstart accepts the typed `Unsupported` that `qos::current()` returns on Linux.
 - The build-time dev plugin roots (`SUMMONER_DEV_PLUGIN_ROOTS`) accept Windows paths: entries are separated by the
   target's own path-list separator, so a drive letter is no longer read as two entries.

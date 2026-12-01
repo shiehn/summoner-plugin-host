@@ -188,8 +188,9 @@ cargo run -p summoner-probe --example scan_and_load [-- <bundle.vst3>]
 
 ## Platform support
 
-macOS (Apple silicon) and Linux (x86-64, VST3 only). On Linux, Audio Unit discovery and loading answer `Unsupported`,
-and a bundle's executable must be an x86-64 ELF shared object. Windows is in progress.
+macOS (Apple silicon). On Linux (x86-64) it builds as part of the host program, VST3 only: Audio Unit discovery and
+loading answer `Unsupported`, and a bundle's executable must be an x86-64 ELF shared object. Its own tests run on macOS
+only, so Linux scanning is not yet covered by CI. Windows is in progress.
 
 ## Licence
 

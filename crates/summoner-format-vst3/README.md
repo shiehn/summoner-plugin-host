@@ -124,8 +124,9 @@ copied into this repository.
 
 ## Platform support
 
-macOS (Apple silicon) and Linux (x86-64): loading goes through `summoner-sys`'s per-platform module loader. Windows is
-in progress.
+macOS (Apple silicon), and Linux (x86-64) where it builds as part of the host program: loading goes through
+`summoner-sys`'s per-platform module loader. Its own tests run on macOS only, and loading a real plugin on Linux is not
+yet covered by CI. Windows is in progress.
 
 ## Trademarks
 

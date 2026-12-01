@@ -105,8 +105,9 @@ cargo run -p summoner-sys --example summoner_sys_quickstart
 macOS (Apple silicon) and Linux (x86-64). On Linux this crate loads VST3 bundles (the bundle's
 `Contents/x86_64-linux/<name>.so`), watches process exits through a pidfd, writes crash records and lists the loaded
 images with `dl_iterate_phdr`. Linux has no editor windows and no thread QoS class: both answer `Unsupported`, never a
-made-up value. Audio Units are macOS-only (AudioToolbox). Other Linux architectures are refused at build time. Windows
-is in progress. The quick start runs on macOS and Linux.
+made-up value. Audio Units are macOS-only (AudioToolbox). Other Linux architectures are refused at build time. This crate's tests
+run on Linux in CI without lab plugins, so loading a real plugin on Linux is not yet covered by CI. Windows is in
+progress. The quick start runs on macOS and Linux.
 
 ## Licence
 
