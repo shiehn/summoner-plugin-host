@@ -280,8 +280,9 @@ pub enum Error {
     Unsupported,
 }
 
-/// Checks a bundle's executable before anything of it is loaded: on Linux `Contents/x86_64-linux/<name>.so` must be a
-/// little-endian x86-64 ELF shared object; on Windows `Contents\x86_64-win\<name>.vst3` an x86-64 DLL in the 64-bit PE format. On macOS a typed `Unsupported` (the probe checks a bundle's Mach-O slices
+/// Checks a bundle's executable without loading it: on Linux `Contents/x86_64-linux/<name>.so` must be a little-endian
+/// x86-64 ELF shared object (the Linux probe calls it before its load); on Windows `Contents\x86_64-win\<name>.vst3`
+/// must be an x86-64 DLL in the 64-bit PE format (an API for the Windows probe, not yet wired into a load). On macOS a typed `Unsupported` (the probe checks a bundle's Mach-O slices
 /// itself). The bundle has passed the bundle gate.
 pub fn check_executable(bundle: &crate::bundle::Bundle) -> std::io::Result<()> {
     platform::check_executable(bundle)
@@ -869,16 +870,43 @@ impl Processor {
     }
 }
 
-/// The shim library's path, for the symbol test (and nothing else).
+/// The shim library's path, for the symbol test (and nothing else): MSVC names a static library `<name>.lib`, other
+/// toolchains `lib<name>.a`.
 #[doc(hidden)]
 pub fn shim_library() -> std::path::PathBuf {
-    Path::new(env!("OUT_DIR")).join("libsummoner_vst3_shim.a")
+    let file = if cfg!(target_env = "msvc") {
+        "summoner_vst3_shim.lib"
+    } else {
+        "libsummoner_vst3_shim.a"
+    };
+    Path::new(env!("OUT_DIR")).join(file)
 }
 
 #[cfg(test)]
 mod tests {
     /// The SDK's folder walk (`Module::getModulePaths` and friends, in `module_mac.mm`) is not in
     /// the shim library, defined or referenced, nor is any API that enumerates the system's plugin folders.
+    /// Windows: no `nm` reads the MSVC library, so the loader's and the shim's sources are scanned for the calls that
+    /// enumerate folders or find the program's own location.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_loader_names_no_path_enumerating_call() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vst3");
+        for file in ["module/windows.cpp", "shim.cpp"] {
+            let src = std::fs::read_to_string(dir.join(file)).unwrap();
+            assert!(src.len() > 1000, "{file} read");
+            for bad in [
+                "FindFirstFile",
+                "SHGetKnownFolderPath",
+                "SHGetFolderPath",
+                "GetModuleFileName",
+                "getModulePaths",
+            ] {
+                assert!(!src.contains(bad), "{file} names {bad}");
+            }
+        }
+    }
+
     // unix: it reads the static library with `nm` (MSVC builds a .lib, and no nm is installed there).
     #[cfg(unix)]
     #[test]

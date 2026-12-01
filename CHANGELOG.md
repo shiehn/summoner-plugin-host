@@ -29,9 +29,11 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   `record_fatal` writes nothing and `fatal_on_escape` only runs its closure).
 - `summoner_sys::job` (Windows only, deliberately): `in_kill_on_close_job`, the host program's orphan rule there.
 - Windows (x86-64): the VST3 shim builds, with a module loader that loads `<name>.vst3\Contents\x86_64-win\<name>.vst3`
-  by its absolute path (`LoadLibraryExW`, then `GetPluginFactory`); `summoner_sys::vst3::check_executable` checks that
-  file is an x86-64 DLL in the 64-bit PE format before anything is loaded; the plugin editor answers a typed
-  `Unsupported` on Windows. `summoner-format-vst3` builds and its tests pass. CI on Windows proves that these crates
+  by its absolute path (`LoadLibraryExW`, then `GetPluginFactory`), refuses a single-file `.vst3` or a reparse point,
+  and keeps a module mapped once opened (pinned, as `RTLD_NODELETE` does on Linux; a test opens and closes one);
+  `summoner_sys::vst3::check_executable` checks, without loading it, that the file is an x86-64 DLL in the 64-bit PE
+  format (an API for the Windows probe, not yet wired into a load); the plugin editor answers a typed `Unsupported` on
+  Windows. `summoner-format-vst3` builds and its tests pass. CI on Windows proves that these crates
   compile, lint clean and pass their unit tests; loading a real plugin, the editor, a plugin sandbox and audio devices
   on Windows are not yet covered by CI.
 - `summoner_sys::crash::arm_this_thread`: gives the calling thread the stack the crash handler needs (Linux: an

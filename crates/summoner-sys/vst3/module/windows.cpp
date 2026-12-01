@@ -48,10 +48,13 @@ std::wstring module_path(std::wstring path) {
     const auto name = path.substr(path.find_last_of(L'\\') + 1);
     if (name.size() <= 5 || CompareStringOrdinal(name.c_str() + name.size() - 5, 5, L".vst3", 5, TRUE) != CSTR_EQUAL)
         return {};
+    // A bundle is a directory, never a single-file module and never a link or other reparse point (the bundle gate's
+    // rule): anything else gives no path, so nothing is loaded.
     const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-        return path + LR"(\Contents\x86_64-win\)" + name;
-    return path;
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        return {};
+    return path + LR"(\Contents\x86_64-win\)" + name;
 }
 
 template <typename Function>
@@ -95,7 +98,7 @@ Steinberg::IPluginFactory* Vst3Module::open(const char* bundle_path, std::string
     }
     const auto file = module_path(std::move(path));
     if (file.empty()) {
-        why = "expected a .vst3 bundle or file";
+        why = "expected a .vst3 bundle directory";
         return nullptr;
     }
 
@@ -106,6 +109,19 @@ Steinberg::IPluginFactory* Vst3Module::open(const char* bundle_path, std::string
         why = "cannot load the VST3 module (Win32 error " + std::to_string(error) + ")";
         return nullptr;
     }
+    // Keep the module mapped for the life of the process, as RTLD_NODELETE does on Linux: a plugin thread, timer or
+    // fiber-local callback that outlives ExitDll then never runs in unmapped code. FreeLibrary at close leaves a
+    // pinned module in place. A module that cannot be pinned is not used. The mutation check (never in a normal
+    // build): no pin, so close unmaps it; tests/windows_module_loader.rs must fail.
+#ifndef SUMMONER_MUTANT_LOADLIBRARY_UNPINNED
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(load.image), &pinned)) {
+        const auto error = GetLastError();
+        why = "cannot keep the VST3 module mapped (Win32 error " + std::to_string(error) + ")";
+        return nullptr;
+    }
+#endif
 
     const auto factory = symbol<GetFactoryProc>(load.image, "GetPluginFactory");
     if (factory == nullptr) {

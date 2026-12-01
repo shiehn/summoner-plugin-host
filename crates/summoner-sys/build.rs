@@ -145,6 +145,10 @@ fn vst3() {
             "CARGO_CFG_MUTANT_DLOPEN_DELETE",
             "SUMMONER_MUTANT_DLOPEN_DELETE",
         ),
+        (
+            "CARGO_CFG_MUTANT_LOADLIBRARY_UNPINNED",
+            "SUMMONER_MUTANT_LOADLIBRARY_UNPINNED",
+        ),
     ] {
         println!("cargo:rerun-if-env-changed={cfg}");
         if std::env::var_os(cfg).is_some() {

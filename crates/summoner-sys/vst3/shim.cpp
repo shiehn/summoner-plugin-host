@@ -475,7 +475,16 @@ extern "C" {
 int summoner_vst3_module_open(const char* abs_path, summoner_vst3_module** out, char* err, size_t cap) noexcept {
     return guarded([&] {
         *out = nullptr;
-        if (abs_path == nullptr || abs_path[0] != '/') {
+        // An absolute path of this OS: unix's starts with '/'; Windows' with a drive (`C:\`), which the module loader
+        // checks again in full.
+#if defined(_WIN32)
+        const bool absolute = abs_path != nullptr &&
+                              ((abs_path[0] >= 'A' && abs_path[0] <= 'Z') || (abs_path[0] >= 'a' && abs_path[0] <= 'z')) &&
+                              abs_path[1] == ':' && abs_path[2] == '\\';
+#else
+        const bool absolute = abs_path != nullptr && abs_path[0] == '/';
+#endif
+        if (!absolute) {
             setErr(err, cap, "not an absolute path");
             return SUMMONER_VST3_REFUSED;
         }
