@@ -1444,6 +1444,9 @@ fn release(sh: &Shared, c: &ChainArc) -> Option<Vec<u64>> {
     p.byp_latency = runecraft_rt::arena::ArenaSlice::from_fn(crate::chain::RT_OWNER, 0, |_| {
         crate::chain::NO_LATCH
     });
+    p.taps = runecraft_rt::arena::ArenaSlice::from_fn(crate::chain::RT_OWNER, 0, |_| {
+        crate::chain::BypassTap::NEW
+    });
     p.ios = runecraft_rt::arena::ArenaSlice::from_fn(crate::chain::RT_OWNER, 0, |_| {
         summoner_proc::Io::STEREO
     });
@@ -1503,6 +1506,10 @@ fn rebuild(sh: &Shared, key: u64, c: &ChainArc) {
         runecraft_rt::arena::ArenaSlice::from_fn(crate::chain::RT_OWNER, c.slots.len(), |_| {
             crate::chain::NO_LATCH
         });
+    p.taps =
+        runecraft_rt::arena::ArenaSlice::from_fn(crate::chain::RT_OWNER, c.slots.len(), |_| {
+            crate::chain::BypassTap::NEW
+        });
     p.lines = {
         let n = lines.len();
         let mut it = lines.into_iter();
@@ -1523,6 +1530,7 @@ fn rebuild(sh: &Shared, key: u64, c: &ChainArc) {
                 p.byp_latency.as_ptr().cast(),
                 std::mem::size_of_val(&*p.byp_latency),
             ),
+            (p.taps.as_ptr().cast(), std::mem::size_of_val(&*p.taps)),
             (p.lines.as_ptr().cast(), std::mem::size_of_val(&*p.lines)),
             (p.ios.as_ptr().cast(), std::mem::size_of_val(&*p.ios)),
         ] {

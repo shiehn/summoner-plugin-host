@@ -173,6 +173,57 @@ impl std::ops::Deref for ChainArc {
 /// [`Procs::byp_latency`]'s value when no handover is in progress on the slot.
 pub const NO_LATCH: u32 = u32::MAX;
 
+/// One slot's fader-bypass tap, chain-thread only: the latency its bypass signal was last read at, and, while a
+/// latency move is being faded, the latency it fades from and the frames left. Outside a handover the fader's bypass
+/// follows the slot's live latency; when that moves while the bypass is heard (a disabled slot, or one mid-fade), the
+/// tap crossfades from the old delay to the new over `handover::FADE` frames instead of jumping (an AU's latency move
+/// has no handover of its own). `latency` [`NO_LATCH`]: not read yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BypassTap {
+    pub latency: u32,
+    pub from: u32,
+    pub left: u32,
+}
+
+impl BypassTap {
+    /// Not read yet: the first block takes the slot's latency without a fade.
+    pub const NEW: BypassTap = BypassTap {
+        latency: NO_LATCH,
+        from: 0,
+        left: 0,
+    };
+
+    /// This block's tap. `live`: the slot's latency (loaded once for the block); `heard`: whether a move may be faded
+    /// now (the fader's bypass is heard outside a handover). A move starts a fade only when none is under way: a move
+    /// during a fade waits for it to reach its target, and the next block fades on from there, never a jump from an
+    /// in-between tap. When the bypass is not heard the tap simply follows `live`. Mutation
+    /// `mutant_tap_restarts_mid_fade`: a move mid-fade restarts the fade from the target it had not reached.
+    pub fn step(mut self, live: u32, heard: bool) -> BypassTap {
+        if !heard {
+            self.left = 0;
+            self.latency = live;
+            return self;
+        }
+        let idle = self.left == 0 || cfg!(mutant_tap_restarts_mid_fade);
+        if idle {
+            if self.latency != NO_LATCH && self.latency != live {
+                self.from = self.latency;
+                self.left = handover::FADE;
+            }
+            self.latency = live;
+        }
+        self
+    }
+
+    /// The new delay's gain at frame `i` of this block (the handover's raised cosine, 0 at the move, 1 after FADE frames).
+    pub fn gain(self, fade: &handover::Fade, i: usize) -> f32 {
+        fade.g(handover::FADE - self.left + i as u32)
+    }
+}
+
+// A tap is plain values.
+impl runecraft_rt::arena::RtMem for BypassTap {}
+
 /// The chain's prepared gate and what each prepare builds, behind the lock the message thread holds to prepare or
 /// release the chain (the chain thread try-locks it: held, the block is SKIPPED).
 ///
@@ -194,6 +245,8 @@ pub struct Procs {
     /// moves while it is heard (a re-activation stores the new latency before the give-back). Cleared once the mix is
     /// the plugin's alone. Made at prepare (message thread), one per slot.
     pub byp_latency: runecraft_rt::arena::ArenaSlice<u32>,
+    /// Each slot's fader-bypass tap ([`BypassTap`]), made at prepare (message thread), one per slot.
+    pub taps: runecraft_rt::arena::ArenaSlice<BypassTap>,
     /// Each slot's [`Dsp::io`], read once at prepare (message thread), never per block (an unhosted slot's
     /// is [`Io::STEREO`], unused: it is never called).
     pub ios: runecraft_rt::arena::ArenaSlice<Io>,
@@ -321,6 +374,7 @@ impl Chain {
                     handover::ChainSide::default()
                 }),
                 byp_latency: runecraft_rt::arena::ArenaSlice::from_fn(RT_OWNER, 0, |_| NO_LATCH),
+                taps: runecraft_rt::arena::ArenaSlice::from_fn(RT_OWNER, 0, |_| BypassTap::NEW),
                 ios: runecraft_rt::arena::ArenaSlice::from_fn(RT_OWNER, 0, |_| Io::STEREO),
             }),
             cells: Mutex::new(None),
@@ -398,11 +452,15 @@ impl Chain {
                     this.rt_unwired.fetch_add(1, Ordering::Relaxed);
                 }
             };
-            for b in s.bufs.iter().chain(s.byp.iter()) {
+            for b in s.bufs.iter().chain(s.byp.iter()).chain(s.byp_old.iter()) {
                 check(b.as_ptr().cast(), std::mem::size_of_val(&**b));
             }
             check(s.bufs.as_ptr().cast(), std::mem::size_of_val(&*s.bufs));
             check(s.byp.as_ptr().cast(), std::mem::size_of_val(&*s.byp));
+            check(
+                s.byp_old.as_ptr().cast(),
+                std::mem::size_of_val(&*s.byp_old),
+            );
             check(
                 s.midi.storage().as_ptr().cast(),
                 std::mem::size_of_val(s.midi.storage()),
@@ -600,6 +658,8 @@ struct Scratch {
     bufs: runecraft_rt::arena::ArenaSlice<runecraft_rt::arena::ArenaSlice<f32>>,
     /// the bypass signal of the slot being processed (its delayed input, or silence).
     byp: runecraft_rt::arena::ArenaSlice<runecraft_rt::arena::ArenaSlice<f32>>,
+    /// The bypass signal at the old latency while a [`BypassTap`] fades a latency move.
+    byp_old: runecraft_rt::arena::ArenaSlice<runecraft_rt::arena::ArenaSlice<f32>>,
     midi: RtVec<MidiEvent>,
     /// `--stats`: (hub value, wake-to-run ticks) pairs.
     stats: RtVec<u64>,
@@ -629,6 +689,9 @@ impl Scratch {
         Scratch {
             bufs: ArenaSlice::from_fn(RT_OWNER, nbuf, |_| ArenaSlice::filled(RT_OWNER, mf, 0.0f32)),
             byp: ArenaSlice::from_fn(RT_OWNER, nbuf, |_| ArenaSlice::filled(RT_OWNER, mf, 0.0f32)),
+            byp_old: ArenaSlice::from_fn(RT_OWNER, nbuf, |_| {
+                ArenaSlice::filled(RT_OWNER, mf, 0.0f32)
+            }),
             midi: RtVec::new(midi, MidiEvent::default()),
             stats: RtVec::new(if stats { 1 << 20 } else { 0 }, 0u64),
             rt,
@@ -644,6 +707,7 @@ const _: () = {
     use runecraft_rt::arena::{ArenaSlice, assert_rt_mem};
     assert_rt_mem::<ArenaSlice<ArenaSlice<f32>>>();
     assert_rt_mem::<ArenaSlice<Fader>>();
+    assert_rt_mem::<ArenaSlice<BypassTap>>();
     assert_rt_mem::<ArenaSlice<Io>>();
     assert_rt_mem::<ArenaSlice<u64>>();
     assert_rt_mem::<u64>();
@@ -961,11 +1025,12 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
         // FZ around the block, restored after it.
         let _fz = runecraft_rt::fpu::FzScope::enter();
         let pr = &mut **procs.as_mut().expect("held: run");
-        let (cells, lines, sides, byp_latency, ios) = (
+        let (cells, lines, sides, byp_latency, taps, ios) = (
             pr.cells.as_deref(),
             &mut pr.lines,
             &mut pr.sides,
             &mut pr.byp_latency,
+            &mut pr.taps,
             &pr.ios,
         );
         #[cfg(feature = "test-hooks")]
@@ -994,6 +1059,9 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
             // The enabled fader acts only while the handover's mix is the plugin's alone: a re-activation handover in
             // progress on this slot wins (its envelope already bypasses), and the fader holds still meanwhile.
             let enabled = entry.enabled.load(Ordering::Acquire);
+            // The slot's latency, loaded once for the whole block: every use below sees the same value (a move stored
+            // between two loads would read the bypass at one delay and judge the tap at another).
+            let live = plugin.latency();
             let fader = s.faders[k];
             let (mix, fading) = if begun.mix == handover::Mix::PLUGIN {
                 (fader.mix(enabled), true)
@@ -1005,15 +1073,15 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
             let byp_l = match byp_latency.get_mut(k) {
                 Some(held) if !fading => {
                     if *held == NO_LATCH {
-                        *held = plugin.latency();
+                        *held = live;
                     }
                     *held
                 }
                 Some(held) => {
                     *held = NO_LATCH;
-                    plugin.latency()
+                    live
                 }
-                None => plugin.latency(),
+                None => live,
             };
             // A handover on a slot the fader holds away from the plugin (disabled, or caught mid-fade): the handover's
             // plugin side is the fader's still mix of the plugin's output with the bypass signal at the slot's live
@@ -1022,7 +1090,7 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
             let composite = !fading && fader.xf > 0;
             // Disabled and faded out: the plugin is not called at latency 0; above 0 it is called and its output
             // discarded.
-            let call = !(fading && !enabled && fader.xf == handover::FADE && plugin.latency() == 0);
+            let call = !(fading && !enabled && fader.xf == handover::FADE && live == 0);
             // The bypass signal: an effect's input delayed by its latency, written every block before the plugin is
             // called (so it is primed whenever a bypass begins); an instrument's silence.
             // Read only when the mix uses it: `Mix::PLUGIN` (the plugin's output alone, every block but a handover's)
@@ -1030,6 +1098,19 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
             // bypassed block does). The write is every block either way: the line stays primed (measured: the
             // read's per-sample modulo was half of this child's own work per block).
             let uses_bypass = mix != handover::Mix::PLUGIN;
+            // The fader's bypass tap follows the slot's live latency; a move while the bypass is heard outside a
+            // handover (`fading`: a composite block is a handover's, whose return already fades its bypass) fades from
+            // the old delay to the new ([`BypassTap::step`]). Mutation `mutant_bypass_tap_jumps`: the tap jumps.
+            let fade_tap = fading && uses_bypass && !cfg!(mutant_bypass_tap_jumps);
+            let tap = taps.get_mut(k).map(|t| {
+                *t = t.step(live, fade_tap);
+                *t
+            });
+            // Outside a handover the bypass is read at the tap's latency: the live one, or, mid-fade, the fade's target.
+            let byp_l = match tap {
+                Some(t) if fade_tap => t.latency,
+                _ => byp_l,
+            };
             if io_mutant("stage_before_line") && call {
                 let io = ios.get(k).copied().unwrap_or_default();
                 summoner_plugin::channels::channel_rule_before(
@@ -1047,13 +1128,28 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
                     if uses_bypass {
                         // (A composite block reads the live latency first, for the fader's mix after the call,
                         // and the held one after that.)
-                        let l = if composite { plugin.latency() } else { byp_l } as usize;
+                        let l = if composite { live } else { byp_l } as usize;
                         let mut aligned = true;
                         for (ch, b) in s.byp.iter_mut().enumerate() {
                             aligned &= line.read(ch, l, &mut b[..frames]);
                         }
                         if !aligned && begun.mix.bypassed() && !composite {
                             entry.misaligned.fetch_add(1, Ordering::Relaxed);
+                        }
+                        // A tap fading a latency move: the old delay's signal faded out under the new one's, on the
+                        // handover's raised cosine (`g` 0 -> 1 over FADE frames from the move).
+                        if let Some(t) = tap.filter(|t| t.left > 0) {
+                            for (ch, b) in s.byp_old.iter_mut().enumerate() {
+                                line.read(ch, t.from as usize, &mut b[..frames]);
+                            }
+                            for (b, o) in s.byp.iter_mut().zip(s.byp_old.iter()) {
+                                for (i, (x, y)) in
+                                    b[..frames].iter_mut().zip(&o[..frames]).enumerate()
+                                {
+                                    let g = t.gain(&c.fade, i);
+                                    *x = *y + g * (*x - *y);
+                                }
+                            }
                         }
                     }
                 }
@@ -1130,6 +1226,9 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
             }
             if fading {
                 s.faders[k].advance(mix, frames);
+            }
+            if let Some(t) = taps.get_mut(k) {
+                t.left = t.left.saturating_sub(frames as u32);
             }
             // This block ends the handover when `end` below makes its RETURNING -> HOSTED step (its condition: a
             // RETURNING block, not a fault, whose envelope reaches the plugin at the block's end). The latch is
@@ -1241,7 +1340,12 @@ mod prefault_tests {
         );
         let mut unwired = 0;
         let mut scratch_bytes = 0u64;
-        for b in s.bufs.iter_mut().chain(s.byp.iter_mut()) {
+        for b in s
+            .bufs
+            .iter_mut()
+            .chain(s.byp.iter_mut())
+            .chain(s.byp_old.iter_mut())
+        {
             scratch_bytes += (b.len() * 4) as u64;
             match arena.contains(b.as_ptr().cast(), b.len() * 4) {
                 Some(true) => {}
@@ -1341,8 +1445,9 @@ mod prefault_tests {
             "the lowered limit reads back"
         );
         let unwired = exercise(limit);
+        // The scratch's six buffers (the block's, the bypass signal's and the old bypass tap's, two channels each).
         assert_eq!(
-            unwired, 4,
+            unwired, 6,
             "every scratch buffer is unwired below one buffer's bytes"
         );
     }
@@ -1799,5 +1904,126 @@ mod rate_limit_tests {
         assert_eq!(r.note(t0 + every, every), Some(29));
         assert_eq!(r.note(t0 + every + Duration::from_secs(1), every), None);
         assert_eq!(r.note(t0 + every * 3, every), Some(1));
+    }
+}
+
+/// The fader's bypass tap ([`BypassTap`]) through the same arithmetic as `process_block` (the tap's step and gain, the
+/// fader's mix and advance, `handover::Mix::apply`), block by block on a 100 Hz sine, where a jump in the bypass's
+/// delay is a step in the output: one effect slot whose output is its input delayed by its live latency, and whose
+/// bypass is the tap's. Deterministic (a latency move or an enable lands on the block chosen), unlike the AU rig.
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+mod tap_tests {
+    use super::*;
+
+    const B: usize = 64;
+    const A: f32 = 0.5;
+
+    fn w() -> f64 {
+        2.0 * std::f64::consts::PI * 100.0 / 48_000.0
+    }
+
+    fn x(t: i64) -> f32 {
+        A * (w() * t as f64).sin() as f32
+    }
+
+    /// The slot's output for `blocks` blocks: its latency and its enabled flag per block.
+    fn run(
+        blocks: usize,
+        latency: impl Fn(usize) -> u32,
+        enabled: impl Fn(usize) -> bool,
+    ) -> Vec<f32> {
+        let fade = handover::Fade::default();
+        let mut fader = Fader {
+            xf: if enabled(0) { 0 } else { handover::FADE },
+        };
+        let mut tap = BypassTap::NEW;
+        let mut out = Vec::new();
+        for k in 0..blocks {
+            let live = latency(k);
+            let mix = fader.mix(enabled(k));
+            tap = tap.step(live, mix != handover::Mix::PLUGIN);
+            let t0 = (k * B) as i64;
+            let mut y: Vec<f32> = (0..B).map(|i| x(t0 + i as i64 - i64::from(live))).collect();
+            let b: Vec<f32> = (0..B)
+                .map(|i| {
+                    let t = t0 + i as i64;
+                    let new = x(t - i64::from(tap.latency));
+                    if tap.left > 0 {
+                        let old = x(t - i64::from(tap.from));
+                        old + tap.gain(&fade, i) * (new - old)
+                    } else {
+                        new
+                    }
+                })
+                .collect();
+            mix.apply(&fade, &mut y, &b);
+            out.extend(y);
+            fader.advance(mix, B);
+            tap.left = tap.left.saturating_sub(B as u32);
+        }
+        out
+    }
+
+    fn largest_step(y: &[f32], from: usize) -> (usize, f32) {
+        (from.max(1)..y.len())
+            .map(|t| (t, (y[t] - y[t - 1]).abs()))
+            .fold((0, 0.0), |m, s| if s.1 > m.1 { s } else { m })
+    }
+
+    /// The handover's bound: the bypass's own largest step plus the raised cosine's on the largest difference.
+    fn bound() -> f32 {
+        A * w() as f32 + std::f32::consts::PI / (2.0 * handover::FADE as f32) * (2.0 * A)
+    }
+
+    #[test]
+    fn a_disabled_slots_latency_move_stays_within_the_handover_bound() {
+        let y = run(40, |k| if k < 10 { 4096 } else { 2048 }, |_| false);
+        let (at, step) = largest_step(&y, B);
+        assert!(
+            step <= bound(),
+            "a step of {step} at frame {at} (bound {})",
+            bound()
+        );
+    }
+
+    /// Two moves inside one fade (4096 -> 2048 at block 10, 2048 -> 1024 at block 11, FADE = 144 frames): the second
+    /// waits for the first fade to reach 2048, then fades on to 1024, within the same bound. Mutation
+    /// `mutant_tap_restarts_mid_fade` (the second move restarts the fade from 2048 before the first reached it) jumps.
+    #[test]
+    fn two_moves_inside_one_fade_stay_within_the_handover_bound() {
+        let lat = |k: usize| match k {
+            0..=9 => 4096,
+            10 => 2048,
+            _ => 1024,
+        };
+        let y = run(40, lat, |_| false);
+        let (at, step) = largest_step(&y, B);
+        assert!(
+            step <= bound(),
+            "a step of {step} at frame {at} (bound {})",
+            bound()
+        );
+        // The output ends at delay 1024: the second move was not lost.
+        let t = y.len() - 1;
+        assert!(
+            (y[t] - x(t as i64 - 1024)).abs() < 1e-6,
+            "ends at delay 1024"
+        );
+    }
+
+    /// The slot re-enabled while its tap fades a move (the fader leaving the bypass as the bypass's delay moves): the two
+    /// raised cosines overlap, so the bound is the chosen 0.028 (the worst case of the two envelopes' slopes on the
+    /// sine's swing), at every re-enable block from the move to after its fade.
+    #[test]
+    fn a_re_enable_during_a_tap_fade_stays_within_the_chosen_bound() {
+        for on in 10..14 {
+            let y = run(40, |k| if k < 10 { 4096 } else { 2048 }, |k| k >= on);
+            let (at, step) = largest_step(&y, B);
+            assert!(
+                step <= 0.028,
+                "re-enabled at block {on}: a step of {step} at frame {at}"
+            );
+        }
     }
 }

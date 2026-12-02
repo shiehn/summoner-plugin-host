@@ -854,3 +854,98 @@ fn fresh_prepare_reports_input_acceptance_changes() {
     }
     rig.au_recorder_clean_for("summoner-lab-synthinchange.component");
 }
+
+/// A hostile AU disabled by its fader (`--test-slot-enabled 0:off@10`) with latency 4096 (raised at block 2, while
+/// enabled: a disabled AU at latency 0 is not called, so its parameters never reach it) moves to 2048 at block 250,
+/// on a 100 Hz sine. An AU's latency move has no handover (`latency.changed` alone), so the fader's bypass tap moves
+/// from delay 4096 to 2048 itself: it crossfades over the handover's fade, and every sample-to-sample step from the
+/// disable on stays within the handover's bound `A·ω + π/(2F)·2A` (measured before the fix: 0.37-0.75, a full-swing
+/// click at the move). Mutation `mutant_bypass_tap_jumps` (the tap jumps to the new delay) fails it.
+#[test]
+fn a_disabled_aus_latency_move_crossfades_its_bypass_within_the_fade_bound() {
+    if lab_plugins::absent(
+        "a_disabled_aus_latency_move_crossfades_its_bypass_within_the_fade_bound",
+    ) {
+        return;
+    }
+    const A: f32 = 0.5;
+    let w = 2.0 * std::f64::consts::PI * 100.0 / 48_000.0;
+    let sine: Arc<[f32]> = (0..48_000 * 4)
+        .map(|t| A * (w * t as f64).sin() as f32)
+        .collect();
+    let mut rig = Rig::start_with(
+        "au-disabled-latency",
+        vec!["--test-slot-enabled".into(), "0:off@10".into()],
+    );
+    let mut sp = spec(&[&au_xml(
+        "summoner-lab-hostile",
+        "Summoner Lab Hostile",
+        b"aufx",
+        b"SLho",
+    )]);
+    sp.geometry = Geometry {
+        ch_in: 2,
+        ..Geometry::stereo(B as u32)
+    };
+    sp.param_ids = Arc::from(vec![H_LATENCY]);
+    rig.send(Command::Load {
+        key: KEY,
+        spec: sp,
+        states: vec![],
+    });
+    let Event::ChainReady { link, .. } =
+        rig.wait(|e| matches!(e, Event::ChainReady { key: KEY, .. }))
+    else {
+        unreachable!()
+    };
+    let mut eng = Drive::new(
+        Input::Once(sine.clone()),
+        vec![Bridged {
+            link: link.clone(),
+            events: Arc::from(vec![]),
+            fx: true,
+            params: vec![0.0],
+        }],
+        B,
+    );
+    let mut y = Vec::new();
+    let mut moves = Vec::new();
+    for k in 0..400usize {
+        if k == 2 {
+            eng.set_param(0, 0, 0.5);
+        }
+        if k == 250 {
+            eng.set_param(0, 0, 0.25);
+        }
+        y.extend(eng.block());
+        assert!(settle(&link, Duration::from_millis(600)), "the chain acked");
+        // Real-time pacing: the latency notice reaches the host on its message thread.
+        std::thread::sleep(Duration::from_micros(1333));
+        while let Ok(e) = rig.rx.try_recv() {
+            if let Event::LatencyChanged { link, .. } = &e {
+                moves.push((k, link.plugin_latency));
+            }
+            rig.seen.push(e);
+        }
+    }
+    let at_2048 = moves.iter().find(|(_, l)| *l == 2048).map(|(k, _)| *k);
+    assert!(
+        moves.iter().any(|(_, l)| *l == 4096) && at_2048.is_some_and(|k| k >= 250),
+        "both moves reported: {moves:?}"
+    );
+    // From well after the disable's fade (block 20) to the end: the steady bypass and the move.
+    let (at, step) = (20 * B..y.len())
+        .map(|t| (t, (y[t] - y[t - 1]).abs()))
+        .fold((0, 0.0f32), |m, s| if s.1 > m.1 { s } else { m });
+    let bound = A * w as f32
+        + std::f32::consts::PI / (2.0 * summoner_plugin::handover::FADE as f32) * (2.0 * A);
+    println!(
+        "disabled AU latency move: largest step {step} at block {}, bound {bound}, moves {moves:?}",
+        at / B
+    );
+    assert!(
+        step <= bound,
+        "a step of {step} at block {} (bound {bound}): the bypass tap jumped",
+        at / B
+    );
+}
