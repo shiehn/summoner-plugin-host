@@ -210,9 +210,15 @@ fn a_segv_in_process_downs_the_chain_as_a_quiet_death() {
     });
     match rig.wait(|e| matches!(e, Event::ChildExited { .. })) {
         Event::ChildExited { status, .. } => {
+            // A quiet death: unix SIGKILL; Windows the process terminated with 9 (no handler, no crash record).
+            let quiet = if cfg!(windows) {
+                "Exited(9)"
+            } else {
+                "Signaled(9)"
+            };
             assert!(
-                status.contains("Signaled(9)"),
-                "a quiet death (SIGKILL), no .ips: {status}"
+                status.contains(quiet),
+                "a quiet death ({quiet}), no .ips: {status}"
             )
         }
         e => panic!("{e:?}"),

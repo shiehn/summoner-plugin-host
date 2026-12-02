@@ -83,13 +83,25 @@ struct Run {
     peak: f32,
 }
 
+/// A canonical path in the plain form the scan takes: on Windows without the `\\?\` verbatim prefix `canonicalize`
+/// adds (the plugin gate refuses a verbatim path); elsewhere unchanged.
+fn plain(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(s) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && !s.starts_with(r"UNC\")
+    {
+        return PathBuf::from(s);
+    }
+    p
+}
+
 fn run(bundle: &Path) -> Result<Run, String> {
-    let bundle = bundle.canonicalize().map_err(|e| {
+    let bundle = plain(bundle.canonicalize().map_err(|e| {
         format!(
             "{}: {e} (run tools/build-plugins.sh first)",
             bundle.display()
         )
-    })?;
+    })?);
     let path = bundle.display().to_string();
     let report = scan(
         &Scan::new(ScanFormat::Vst3, path.clone()).map_err(|e| format!("{e:?}"))?,

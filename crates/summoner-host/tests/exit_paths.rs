@@ -44,7 +44,7 @@ fn atexit_xml() -> String {
         cid[i * 4..i * 4 + 4].copy_from_slice(&l.to_be_bytes());
     }
     vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-atexit.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-atexit.vst3"),
         &cid,
         "Summoner Lab Atexit",
     )

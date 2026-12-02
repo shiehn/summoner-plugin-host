@@ -9,7 +9,7 @@ mod common;
 
 use common::drive::{Bridged, Drive, Input};
 use common::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -19,10 +19,6 @@ use summoner_rt::rt::MidiEvent;
 
 const B: usize = 64;
 const KEY: u64 = 51;
-
-fn plugins() -> PathBuf {
-    lab_plugins::dir()
-}
 
 /// The scan process: with `SUMMONER_RT_SCAN=<bundle>`, scan it and print its one class's ref; without
 /// it (an ordinary test run), nothing.
@@ -129,7 +125,7 @@ fn a_scanned_vst3_gain_ref_loads_and_plays_the_input() {
     if lab_plugins::absent("a_scanned_vst3_gain_ref_loads_and_plays_the_input") {
         return;
     }
-    let xml = scanned_xml(&plugins().join("vst3/summoner-lab-gain.vst3"));
+    let xml = scanned_xml(&lab_plugins::at("vst3/summoner-lab-gain.vst3"));
     let mut rig = Rig::start("roundtrip-vst3-gain");
     let y = load_and_play(&mut rig, &xml, true);
     // The gain at its default (1.0) plays the noise: not silent, and every sample finite.
@@ -146,7 +142,7 @@ fn a_scanned_vst3_synth_ref_loads_and_sounds_its_note() {
     if lab_plugins::absent("a_scanned_vst3_synth_ref_loads_and_sounds_its_note") {
         return;
     }
-    let xml = scanned_xml(&plugins().join("vst3/summoner-lab-synth.vst3"));
+    let xml = scanned_xml(&lab_plugins::at("vst3/summoner-lab-synth.vst3"));
     let mut rig = Rig::start("roundtrip-vst3-synth");
     let y = load_and_play(&mut rig, &xml, false);
     assert!(
@@ -158,11 +154,12 @@ fn a_scanned_vst3_synth_ref_loads_and_sounds_its_note() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "Audio Units are macOS only")]
 fn a_scanned_au_gain_ref_loads_and_plays_the_input() {
     if lab_plugins::absent("a_scanned_au_gain_ref_loads_and_plays_the_input") {
         return;
     }
-    let bundle = plugins().join("au/summoner-lab-gain.component");
+    let bundle = lab_plugins::at("au/summoner-lab-gain.component");
     let xml = scanned_xml(&bundle);
     let mut rig = Rig::start("roundtrip-au-gain");
     let y = load_and_play(&mut rig, &xml, true);
@@ -175,11 +172,12 @@ fn a_scanned_au_gain_ref_loads_and_plays_the_input() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "Audio Units are macOS only")]
 fn a_scanned_au_synth_ref_loads_and_sounds_its_note() {
     if lab_plugins::absent("a_scanned_au_synth_ref_loads_and_sounds_its_note") {
         return;
     }
-    let bundle = plugins().join("au/summoner-lab-synth.component");
+    let bundle = lab_plugins::at("au/summoner-lab-synth.component");
     let xml = scanned_xml(&bundle);
     let mut rig = Rig::start("roundtrip-au-synth");
     let y = load_and_play(&mut rig, &xml, false);

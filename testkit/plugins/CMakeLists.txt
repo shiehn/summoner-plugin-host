@@ -20,9 +20,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Determinism for the null test: no FMA contraction, no fast-math; warnings are errors. MSVC: /fp:precise does not
 # contract (only /fp:fast or /fp:contract do).
 if(MSVC)
-  # C4127 (a constant condition: the kinds are compile-time constants) is style, not a defect, and GCC and Clang do
-  # not warn on it; _CRT_SECURE_NO_WARNINGS keeps the C runtime's portable calls (getenv) unwarned.
-  add_compile_options(/fp:precise /W4 /WX /permissive- /EHsc /utf-8 /wd4127)
+  # C4127 (a constant condition: the kinds are compile-time constants) and C4702 (unreachable code: a fixture that
+  # never returns on purpose, as `hang`) are flow analysis on deliberate code, not defects, and GCC and Clang do not
+  # warn on them; _CRT_SECURE_NO_WARNINGS keeps the C runtime's portable calls (getenv) unwarned.
+  add_compile_options(/fp:precise /W4 /WX /permissive- /EHsc /utf-8 /wd4127 /wd4702)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
   add_compile_options(-ffp-contract=off -fno-fast-math -Wall -Wextra -Wpedantic -Werror)
@@ -161,6 +162,55 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
       target_compile_definitions(${target} PRIVATE SUMMONER_LAB_KIND=${kind_number})
       target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
       win_bundle(${target})
+    endforeach()
+    # The scan and behaviour fixtures, as on macOS (the list and kinds below), but for the three that are a
+    # platform's own: editor (an AppKit view), atexit (a unix exit path) and fpcr (the arm64 FPCR register).
+    foreach(fix hang badstate needsnote knobs statectl ctxmidi titles params quad wide14 wide41 wide26 sidechain
+            refusesetup)
+      string(TOUPPER ${fix} FIX)
+      set(target summoner-lab-${fix})
+      set(kindn 3)
+      if(fix STREQUAL needsnote OR fix STREQUAL ctxmidi)
+        set(kindn 2)
+      endif()
+      if(fix STREQUAL statectl OR fix STREQUAL titles OR fix STREQUAL params OR fix STREQUAL quad OR fix MATCHES "^wide"
+         OR fix STREQUAL sidechain OR fix STREQUAL refusesetup)
+        set(kindn 1)
+      endif()
+      add_library(${target} MODULE vst3/lab_vst3.cpp)
+      target_compile_definitions(${target} PRIVATE SUMMONER_LAB_KIND=${kindn} SUMMONER_LAB_FIXTURE_${FIX}=1)
+      if(fix MATCHES "^wide([0-9])([0-9])$")
+        target_compile_definitions(${target} PRIVATE SUMMONER_LAB_FIXTURE_QUAD=1 SUMMONER_LAB_QUAD_IN=${CMAKE_MATCH_1}
+          SUMMONER_LAB_QUAD_OUT=${CMAKE_MATCH_2})
+      endif()
+      target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
+      win_bundle(${target})
+    endforeach()
+    # The moduleinfo.json fixtures, as on macOS (the gain rebuilt, a moduleinfo.json copied in after the build).
+    foreach(fix modinfo badmodinfo modinfo-mismatch)
+      set(target summoner-lab-${fix})
+      add_library(${target} MODULE vst3/lab_vst3.cpp)
+      target_compile_definitions(${target} PRIVATE SUMMONER_LAB_KIND=1)
+      target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
+      win_bundle(${target})
+      set(dir ${CMAKE_BINARY_DIR}/vst3/${target}.vst3/Contents)
+      set(src ${CMAKE_CURRENT_SOURCE_DIR}/vst3/moduleinfo)
+      set_target_properties(${target} PROPERTIES LINK_DEPENDS
+        "${src}/good.json;${src}/mismatch.json;${src}/bad-resources.json;${src}/bad-contents.json")
+      if(fix STREQUAL modinfo)
+        add_custom_command(TARGET ${target} POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}/Resources
+          COMMAND ${CMAKE_COMMAND} -E copy ${src}/good.json ${dir}/Resources/moduleinfo.json)
+      elseif(fix STREQUAL modinfo-mismatch)
+        add_custom_command(TARGET ${target} POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}/Resources
+          COMMAND ${CMAKE_COMMAND} -E copy ${src}/mismatch.json ${dir}/Resources/moduleinfo.json)
+      else()
+        add_custom_command(TARGET ${target} POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}/Resources
+          COMMAND ${CMAKE_COMMAND} -E copy ${src}/bad-resources.json ${dir}/Resources/moduleinfo.json
+          COMMAND ${CMAKE_COMMAND} -E copy ${src}/bad-contents.json ${dir}/moduleinfo.json)
+      endif()
     endforeach()
     return()
   endif()

@@ -31,7 +31,7 @@ fn vst3_params_xml() -> String {
         cid[i * 4..i * 4 + 4].copy_from_slice(&l.to_be_bytes());
     }
     vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-params.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-params.vst3"),
         &cid,
         "Summoner Lab Params",
     )
@@ -40,8 +40,7 @@ fn vst3_params_xml() -> String {
 /// The lab AU PARAMS fixture (`aufx SLpm SaSL`), by its bundle path and codes.
 fn au_params_xml() -> String {
     au_ref(
-        &lab_plugins::dir()
-            .join("au/summoner-lab-params.component")
+        &lab_plugins::at("au/summoner-lab-params.component")
             .display()
             .to_string(),
         b"aufx",
@@ -190,6 +189,7 @@ fn the_lab_vst3_reports_its_tree_order_flags_steps_and_units() {
 /// On the lab AU: the clumps gathered at their first member, NonRealTime not automatable, the
 /// indexed unit's steps, the unit label table and the custom unit's name, the defaults normalized.
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "Audio Units are macOS only")]
 fn the_lab_au_reports_its_clump_order_flags_steps_and_labels() {
     if lab_plugins::absent("the_lab_au_reports_its_clump_order_flags_steps_and_labels") {
         return;
@@ -323,7 +323,7 @@ fn negotiated_receipt_covers_two_parameters_only_after_the_vst3_processor_runs()
     let (bridge, rx) = common::start(cfg);
     let mut seen = Vec::new();
     let xml = vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-synth.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-synth.vst3"),
         &lab_cid(2, 0x50, 0),
         "Summoner Lab Synth",
     );
@@ -444,7 +444,7 @@ fn receipt_rig(
     let (bridge, rx) = common::start(cfg);
     let mut seen = Vec::new();
     let xml = vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-synth.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-synth.vst3"),
         &lab_cid(2, 0x50, 0),
         "Summoner Lab Synth",
     );

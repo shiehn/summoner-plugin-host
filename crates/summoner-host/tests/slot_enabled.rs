@@ -382,11 +382,15 @@ fn a_disabled_instrument_is_silent() {
 
 /// A toggle inside the counted first blocks allocates nothing on the chain thread (the no-allocation discipline).
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "an injected allocation counter needs the macOS loader (DYLD_INSERT_LIBRARIES)"
+)]
 fn a_toggle_allocates_nothing_on_the_chain_thread() {
     if lab_plugins::absent("a_toggle_allocates_nothing_on_the_chain_thread") {
         return;
     }
-    let counter = lab_plugins::dir().join("libsummoner_lab_malloccount.dylib");
+    let counter = lab_plugins::at("libsummoner_lab_malloccount.dylib");
     assert!(counter.is_file(), "tools/build-plugins.sh");
     let fx = r#"{"format":"fake","fake":{"name":"fx","gain":"0.25","delay":"100"}}"#;
     let (_, text) = run(

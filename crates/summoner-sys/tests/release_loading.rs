@@ -58,7 +58,7 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// A copy of the lab's built `name` (`vst3/summoner-lab-gain.vst3`, say) at `to`.
 fn lab_copy(name: &str, to: &Path) -> PathBuf {
-    copy_tree(&lab_plugins::dir().join(name), to);
+    copy_tree(&lab_plugins::at(name), to);
     to.to_path_buf()
 }
 
@@ -335,7 +335,7 @@ fn fence_child() {
 
 #[test]
 fn the_lab_fence_refuses_every_path_out_of_the_lab_before_touching_it() {
-    let fswatch = lab_plugins::dir().join("libsummoner_lab_fswatch.dylib");
+    let fswatch = lab_plugins::at("libsummoner_lab_fswatch.dylib");
     assert!(fswatch.is_file(), "tools/build-plugins.sh first");
     let s = scratch("fence");
     fence_links(&s);

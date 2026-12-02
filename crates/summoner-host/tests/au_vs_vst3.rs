@@ -4,6 +4,8 @@
 //! this child, with the null harness, the AU gain must render the VST3 gain's exact bits for every shape: if
 //! `AudioUnitRender` with fewer frames than the maximum, another rate, or a 256-frame block were wrong, they would
 //! differ.
+// Audio Units against VST3: macOS only.
+#![cfg(target_os = "macos")]
 #![forbid(unsafe_code)]
 
 mod common;
@@ -13,8 +15,7 @@ use common::*;
 
 fn au_gain_xml() -> String {
     au_ref(
-        &lab_plugins::dir()
-            .join("au/summoner-lab-gain.component")
+        &lab_plugins::at("au/summoner-lab-gain.component")
             .display()
             .to_string(),
         b"aufx",
@@ -26,8 +27,7 @@ fn au_gain_xml() -> String {
 
 fn au_synth_xml() -> String {
     au_ref(
-        &lab_plugins::dir()
-            .join("au/summoner-lab-synth.component")
+        &lab_plugins::at("au/summoner-lab-synth.component")
             .display()
             .to_string(),
         b"aumu",
@@ -44,7 +44,7 @@ fn vst3_synth_xml() -> String {
         cid[i * 4..i * 4 + 4].copy_from_slice(&l.to_be_bytes());
     }
     vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-synth.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-synth.vst3"),
         &cid,
         "Summoner Lab Synth",
     )

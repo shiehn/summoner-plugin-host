@@ -19,9 +19,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn plugins() -> PathBuf {
+    // Windows: the helper's path is plain already (`canonicalize` would add the verbatim prefix the gate refuses).
+    #[cfg(windows)]
+    {
+        let d = lab_plugins::dir();
+        assert!(d.is_dir(), "tools/build-plugins.sh");
+        d
+    }
+    #[cfg(not(windows))]
     lab_plugins::dir()
         .canonicalize()
         .expect("tools/build-plugins.sh")
+}
+
+/// A path under [`plugins`], `rel` written with `/`: joined component by component, so every separator is the
+/// platform's own (a mixed path is not a plain path; the gate refuses it).
+fn plugin(rel: impl AsRef<str>) -> PathBuf {
+    rel.as_ref()
+        .split('/')
+        .filter(|c| !c.is_empty())
+        .fold(plugins(), |p, c| p.join(c))
 }
 
 /// The lookups every lab process makes at start-up (the VST3 baseline, transcripts/vst3-lookwatch).
@@ -64,8 +81,8 @@ fn run(bundle: &Path, allowed: &[&str], args: &[&str]) -> Output {
     );
     let recorders = format!(
         "{}:{}",
-        plugins().join("libsummoner_lab_fswatch.dylib").display(),
-        plugins().join("libsummoner_lab_lookwatch.dylib").display()
+        plugin("libsummoner_lab_fswatch.dylib").display(),
+        plugin("libsummoner_lab_lookwatch.dylib").display()
     );
     let out = Command::new(env!("CARGO_BIN_EXE_summoner-scan-probe"))
         .arg(bundle)
@@ -170,7 +187,7 @@ fn the_lab_vst3s_scan_ok_with_their_classes() {
             0,
         ),
     ] {
-        let path = plugins().join(format!("vst3/summoner-lab-{k}.vst3"));
+        let path = plugin(format!("vst3/summoner-lab-{k}.vst3"));
         let r = report(&path, &[]);
         assert_eq!(r["format"], "vst3");
         assert_eq!(r["path"], path.display().to_string());
@@ -203,7 +220,7 @@ fn the_lab_aus_scan_ok_with_their_classes() {
         ("gain", "aufx", "SLgn", "Summoner Lab Gain", 2),
         ("synth", "aumu", "SLsy", "Summoner Lab Synth", 0),
     ] {
-        let path = plugins().join(format!("au/summoner-lab-{k}.component"));
+        let path = plugin(format!("au/summoner-lab-{k}.component"));
         let r = report(&path, AU);
         assert_eq!(r["format"], "au");
         let d = one_ok(&r);
@@ -239,7 +256,7 @@ fn an_x86_64_only_bundle_is_refused_by_its_header_with_nothing_loaded() {
     if lab_plugins::absent("an_x86_64_only_bundle_is_refused_by_its_header_with_nothing_loaded") {
         return;
     }
-    let path = plugins().join("vst3/summoner-lab-x86.vst3");
+    let path = plugin("vst3/summoner-lab-x86.vst3");
     let r = report(&path, &[]);
     assert_eq!(r["outcome"], "failed", "{r}");
     assert_eq!(r["reason"], "arch", "{r}");
@@ -260,7 +277,7 @@ fn an_x86_64_only_bundle_is_refused_by_its_header_with_nothing_loaded() {
         serde_json::json!([]),
         "nothing loaded: {r}"
     );
-    let gain = plugins().join("vst3/summoner-lab-gain.vst3");
+    let gain = plugin("vst3/summoner-lab-gain.vst3");
     let c = report(&gain, &[]);
     let exe = gain
         .join("Contents/MacOS/summoner-lab-gain")
@@ -286,11 +303,7 @@ fn a_hostile_bundle_dies_in_its_scan_process_and_prints_nothing() {
         "vst3/summoner-lab-hostile.vst3",
         "au/summoner-lab-hostile.component",
     ] {
-        let out = run(
-            &plugins().join(b),
-            if b.starts_with("au/") { AU } else { &[] },
-            &[],
-        );
+        let out = run(&plugin(b), if b.starts_with("au/") { AU } else { &[] }, &[]);
         assert_eq!(
             out.status.signal(),
             Some(9),
@@ -308,7 +321,7 @@ fn the_drag_fixture_is_a_stop_and_a_foreign_path_is_refused_before_it_is_opened(
     ) {
         return;
     }
-    let r = report(&plugins().join("au/summoner-lab-drag.component"), AU);
+    let r = report(&plugin("au/summoner-lab-drag.component"), AU);
     assert_eq!(r["outcome"], "failed", "{r}");
     assert_eq!(r["reason"], "instantiate", "{r}");
     assert!(r["detail"].as_str().unwrap().contains("STOP"), "{r}");
@@ -329,7 +342,7 @@ fn the_drag_fixture_is_a_stop_and_a_foreign_path_is_refused_before_it_is_opened(
         "{r}"
     );
     // Not a `scan` the host application could send (codec::Scan::new refuses it): exit 64, nothing scanned, no report.
-    let out = run(&plugins().join("vst3/summoner-lab-gain.dll"), &[], &[]);
+    let out = run(&plugin("vst3/summoner-lab-gain.dll"), &[], &[]);
     assert_eq!(out.status.code(), Some(64), "{out:?}");
     assert!(out.stdout.is_empty());
 }
@@ -347,7 +360,7 @@ fn a_constructor_hang_is_ended_by_the_probes_step_deadline() {
         ("au/summoner-lab-hang.component", AU),
     ] {
         let t0 = std::time::Instant::now();
-        let out = run(&plugins().join(b), allowed, &["--step-ms", "800"]);
+        let out = run(&plugin(b), allowed, &["--step-ms", "800"]);
         let took = t0.elapsed();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(
@@ -380,7 +393,7 @@ fn moduleinfo_json_is_taken_or_refused_and_the_class_is_picked_by_id() {
         return;
     }
     // Valid: its own version and sub categories; the moduleinfo path reports no channels.
-    let r = report(&plugins().join("vst3/summoner-lab-modinfo.vst3"), &[]);
+    let r = report(&plugin("vst3/summoner-lab-modinfo.vst3"), &[]);
     let d = one_ok(&r);
     assert_eq!(
         (&d["source"], &d["name"], &d["version"], &d["categories"]),
@@ -399,7 +412,7 @@ fn moduleinfo_json_is_taken_or_refused_and_the_class_is_picked_by_id() {
     // The class id from the moduleinfo.json path: its CID string, lowercased.
     assert_eq!(d["classId"], "5341534c4c4142010000005000000000", "{r}");
     // Refused in both places (a required key missing; not JSON): the factory's class, never the files' names.
-    let r = report(&plugins().join("vst3/summoner-lab-badmodinfo.vst3"), &[]);
+    let r = report(&plugin("vst3/summoner-lab-badmodinfo.vst3"), &[]);
     let d = one_ok(&r);
     assert!(!r.to_string().contains("MUST NOT APPEAR"), "{r}");
     assert_eq!(
@@ -414,10 +427,7 @@ fn moduleinfo_json_is_taken_or_refused_and_the_class_is_picked_by_id() {
     );
     assert_eq!((&d["inputs"], &d["outputs"]), (&2.into(), &2.into()));
     // Valid, naming a class its factory does not have by that name, with the factory class's id: validated by id.
-    let r = report(
-        &plugins().join("vst3/summoner-lab-modinfo-mismatch.vst3"),
-        &[],
-    );
+    let r = report(&plugin("vst3/summoner-lab-modinfo-mismatch.vst3"), &[]);
     let d = one_ok(&r);
     assert_eq!(
         (&d["source"], &d["name"]),
@@ -445,7 +455,7 @@ fn a_state_that_does_not_round_trip_fails_validation() {
         ),
         ("au/summoner-lab-badstate.component", AU, "Status(-10851)"),
     ] {
-        let r = report(&plugins().join(b), allowed);
+        let r = report(&plugin(b), allowed);
         assert_eq!(
             (&r["outcome"], &r["reason"]),
             (&"failed".into(), &"state".into()),
@@ -500,7 +510,7 @@ fn a_state_that_does_not_round_trip_fails_validation() {
 /// note in its first block to an instrument and runs 8, so it passes, and only because the note is sent (the
 /// no-note mutant of validation gave `failed process` at the 8th block, run once per format).
 fn needs_the_note(b: &str, allowed: &[&str]) {
-    let r = report(&plugins().join(b), allowed);
+    let r = report(&plugin(b), allowed);
     let d = one_ok(&r);
     assert_eq!(d["inputs"], 0, "{b}: an instrument, no inputs: {r}");
 }
@@ -533,7 +543,7 @@ fn the_knobs_bundle_scans_ok_where_the_hostile_bundle_cannot() {
     if lab_plugins::absent("the_knobs_bundle_scans_ok_where_the_hostile_bundle_cannot") {
         return;
     }
-    let r = report(&plugins().join("vst3/summoner-lab-knobs.vst3"), &[]);
+    let r = report(&plugin("vst3/summoner-lab-knobs.vst3"), &[]);
     let d = one_ok(&r);
     assert_eq!(
         (&d["name"], &d["categories"]),
@@ -551,7 +561,7 @@ fn the_default_channels_sum_the_default_active_buses_only() {
     if lab_plugins::absent("the_default_channels_sum_the_default_active_buses_only") {
         return;
     }
-    let r = report(&plugins().join("vst3/summoner-lab-sidechain.vst3"), &[]);
+    let r = report(&plugin("vst3/summoner-lab-sidechain.vst3"), &[]);
     let d = &r["classes"].as_array().expect("classes")[0];
     assert_eq!(d["instantiated"], true, "{r}");
     assert_eq!((&d["inputs"], &d["outputs"]), (&2.into(), &4.into()), "{r}");
@@ -619,7 +629,7 @@ fn the_lab_aus_report_their_plists_codes_and_version() {
         return;
     }
     for k in ["gain", "synth"] {
-        let path = plugins().join(format!("au/summoner-lab-{k}.component"));
+        let path = plugin(format!("au/summoner-lab-{k}.component"));
         let want = plist_entries(&path);
         let r = report(&path, AU);
         let d = one_ok(&r);
@@ -633,7 +643,7 @@ fn the_lab_aus_report_their_plists_codes_and_version() {
             "{k}: the plist's name, raw"
         );
     }
-    let r = report(&plugins().join("vst3/summoner-lab-gain.vst3"), &[]);
+    let r = report(&plugin("vst3/summoner-lab-gain.vst3"), &[]);
     let d = one_ok(&r);
     assert!(
         d.get("auCodes").is_none() && d.get("auVersion").is_none(),
@@ -648,7 +658,7 @@ fn a_multi_entry_bundle_reports_each_entrys_own_codes() {
     if lab_plugins::absent("a_multi_entry_bundle_reports_each_entrys_own_codes") {
         return;
     }
-    let path = plugins().join("au/summoner-lab-multi.component");
+    let path = plugin("au/summoner-lab-multi.component");
     let want = plist_entries(&path);
     assert_eq!(want.len(), 2);
     let r = report(&path, AU);
@@ -679,7 +689,7 @@ fn an_entry_with_a_bad_code_byte_is_a_failed_verdict_and_its_sibling_is_reported
     ) {
         return;
     }
-    let path = plugins().join("au/summoner-lab-badcodes.component");
+    let path = plugin("au/summoner-lab-badcodes.component");
     let want = plist_entries(&path);
     assert_eq!(want.len(), 5);
     let r = report(&path, AU);
@@ -764,7 +774,7 @@ fn a_validation_failure_outranks_an_earlier_au_codes_refusal() {
     if lab_plugins::absent("a_validation_failure_outranks_an_earlier_au_codes_refusal") {
         return;
     }
-    let path = plugins().join("au/summoner-lab-badorder.component");
+    let path = plugin("au/summoner-lab-badorder.component");
     let want = plist_entries(&path);
     assert_eq!(want.len(), 3);
     let r = report(&path, AU);

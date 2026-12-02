@@ -13,6 +13,8 @@
 //! **Gated to the clean first AU load:** the lab's own bundles only (by their target.noindex
 //! paths, through the child's `Bundle::check`), every Rig's recorders asserted (`au_recorder_clean_for`: lab
 //! bundles plus the registrar), and no wall-clock assertion (waits are bounded, never measured).
+// Audio Units: macOS only.
+#![cfg(target_os = "macos")]
 #![forbid(unsafe_code)]
 
 mod common;
@@ -39,8 +41,7 @@ const H_SWAP_OUT: u32 = 15;
 /// A lab AU's slot, by its bundle's absolute path and the entry's codes (`<kind> <sub> SaSL`).
 fn au_xml(bundle: &str, name: &str, kind: &[u8; 4], sub: &[u8; 4]) -> String {
     au_ref(
-        &lab_plugins::dir()
-            .join(format!("au/{bundle}.component"))
+        &lab_plugins::at(format!("au/{bundle}.component"))
             .display()
             .to_string(),
         kind,
@@ -57,7 +58,7 @@ fn vst3_synth_xml() -> String {
         cid[i * 4..i * 4 + 4].copy_from_slice(&l.to_be_bytes());
     }
     vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-synth.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-synth.vst3"),
         &cid,
         "Summoner Lab Synth",
     )
@@ -686,7 +687,7 @@ fn the_hello_claims_3_6_and_a_triple_picks_its_own_entry() {
     if lab_plugins::absent("the_hello_claims_3_6_and_a_triple_picks_its_own_entry") {
         return;
     }
-    let path = lab_plugins::dir().join("au/summoner-lab-multi.component");
+    let path = lab_plugins::at("au/summoner-lab-multi.component");
     let xml = |name: &str, sub: &[u8; 4], manu: &[u8; 4]| {
         au_ref(&path.display().to_string(), b"aufx", sub, manu, name)
     };

@@ -301,13 +301,13 @@ fn the_bypass_line_keeps_the_full_input() {
 /// The lab's 0-input synths, VST3 and AU, at the head of an effect chain fed the input: the same bits as the same
 /// synth with no input (an instrument chain).
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "Audio Units are macOS only")]
 fn the_lab_vst3_and_au_synths_fed_input_render_as_without_it() {
     if lab_plugins::absent("the_lab_vst3_and_au_synths_fed_input_render_as_without_it") {
         return;
     }
     let au = au_ref(
-        &lab_plugins::dir()
-            .join("au/summoner-lab-synth.component")
+        &lab_plugins::at("au/summoner-lab-synth.component")
             .display()
             .to_string(),
         b"aumu",
@@ -320,7 +320,7 @@ fn the_lab_vst3_and_au_synths_fed_input_render_as_without_it() {
         cid[i * 4..i * 4 + 4].copy_from_slice(&l.to_be_bytes());
     }
     let vst3 = vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-synth.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-synth.vst3"),
         &cid,
         "Summoner Lab Synth",
     );

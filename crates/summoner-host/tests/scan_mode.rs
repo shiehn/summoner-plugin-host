@@ -28,7 +28,7 @@ struct ScanChild {
 }
 
 fn plugin(rel: &str) -> String {
-    lab_plugins::dir().join(rel).display().to_string()
+    lab_plugins::at(rel).display().to_string()
 }
 
 impl ScanChild {

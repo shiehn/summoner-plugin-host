@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn bundle(kind: &str) -> PathBuf {
-    let b = lab_plugins::dir().join(format!("vst3/summoner-lab-{kind}.vst3"));
+    let b = lab_plugins::at(format!("vst3/summoner-lab-{kind}.vst3"));
     assert!(
         b.is_dir(),
         "{} is not built (tools/build-plugins.sh)",
@@ -87,9 +87,25 @@ pub fn violations(log: &str) -> Vec<String> {
     v
 }
 
-/// Runs the probe under the recorder; returns (stdout, the recorder's log).
+/// Whether the probe runs under the lab's file-access recorder (an interposer injected through the macOS loader's
+/// `DYLD_INSERT_LIBRARIES`): macOS only. Elsewhere the probe runs without it and its log is empty: a test whose point
+/// is the recorder is macOS only; the others keep their own assertions.
+const RECORDERS: bool = cfg!(target_os = "macos");
+
+/// Runs the probe under the recorder; returns (stdout, the recorder's log). Without [`RECORDERS`], the log is empty.
 fn probe(args: &[&str]) -> (String, String, bool) {
-    let fswatch = lab_plugins::dir().join("libsummoner_lab_fswatch.dylib");
+    if !RECORDERS {
+        let out = Command::new(env!("CARGO_BIN_EXE_summoner-vst3-probe"))
+            .args(args)
+            .output()
+            .expect("run the probe");
+        return (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::new(),
+            out.status.success(),
+        );
+    }
+    let fswatch = lab_plugins::at("libsummoner_lab_fswatch.dylib");
     assert!(
         fswatch.is_file(),
         "{} is not built (tools/build-plugins.sh)",
@@ -119,6 +135,10 @@ fn probe(args: &[&str]) -> (String, String, bool) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "the file-access recorder is a macOS interposer"
+)]
 fn the_recorder_sees_a_stat_of_the_bundle_and_nothing_forbidden() {
     if lab_plugins::absent("the_recorder_sees_a_stat_of_the_bundle_and_nothing_forbidden") {
         return;
@@ -162,10 +182,13 @@ fn the_gain_bundle_loads_by_its_class_id_and_processes_exactly() {
         ok && out.contains("done ok") && !out.contains("FAIL"),
         "{out}"
     );
-    assert!(
-        log.contains(&format!("{}/Contents/MacOS/summoner-lab-gain", b.display())),
-        "the load was seen:\n{log}"
-    );
+    // The recorder's view of the load (macOS: its MacOS/ executable; the recorder is macOS only).
+    if RECORDERS {
+        assert!(
+            log.contains(&format!("{}/Contents/MacOS/summoner-lab-gain", b.display())),
+            "the load was seen:\n{log}"
+        );
+    }
     assert_eq!(violations(&log), Vec::<String>::new(), "{log}");
 }
 
@@ -215,13 +238,13 @@ fn a_main_bus_wider_than_stereo_gets_a_real_buffer_per_channel() {
 
 /// The probe under both recorders: the file-access one and the allocation counter.
 fn probe_counted(args: &[&str]) -> (String, String, bool) {
-    let counter = lab_plugins::dir().join("libsummoner_lab_malloccount.dylib");
+    let counter = lab_plugins::at("libsummoner_lab_malloccount.dylib");
     assert!(
         counter.is_file(),
         "{} is not built (tools/build-plugins.sh)",
         counter.display()
     );
-    let fswatch = lab_plugins::dir().join("libsummoner_lab_fswatch.dylib");
+    let fswatch = lab_plugins::at("libsummoner_lab_fswatch.dylib");
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "counted-{}-{}",
         std::process::id(),
@@ -264,6 +287,10 @@ fn the_synth_bundle_is_deterministic_and_takes_notes() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "an injected allocation counter needs the macOS loader (DYLD_INSERT_LIBRARIES)"
+)]
 fn processing_allocates_nothing_gain_and_synth() {
     if lab_plugins::absent("processing_allocates_nothing_gain_and_synth") {
         return;

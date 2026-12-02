@@ -38,7 +38,7 @@ fn first_blocks(
     events: Vec<summoner_rt::rt::MidiEvent>,
     hosted: &[bool],
 ) -> String {
-    let counter = lab_plugins::dir().join("libsummoner_lab_malloccount.dylib");
+    let counter = lab_plugins::at("libsummoner_lab_malloccount.dylib");
     assert!(counter.is_file(), "tools/build-plugins.sh");
     let dir = scratch(&format!("{name}-counters"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -101,8 +101,7 @@ fn first_blocks(
 
 fn au_xml(bundle: &str, name: &str, kind: &[u8; 4], sub: &[u8; 4]) -> String {
     au_ref(
-        &lab_plugins::dir()
-            .join(format!("au/{bundle}.component"))
+        &lab_plugins::at(format!("au/{bundle}.component"))
             .display()
             .to_string(),
         kind,
@@ -116,6 +115,10 @@ fn au_xml(bundle: &str, name: &str, kind: &[u8; 4], sub: &[u8; 4]) -> String {
 /// synth with notes in its first blocks. AudioToolbox's render dispatch, the input callback, the transport's publish
 /// and the HostCallbacks are inside the window.
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "an injected allocation counter needs the macOS loader (DYLD_INSERT_LIBRARIES)"
+)]
 fn a_fresh_au_chains_first_blocks_allocate_nothing_on_the_chain_thread() {
     if lab_plugins::absent("a_fresh_au_chains_first_blocks_allocate_nothing_on_the_chain_thread") {
         return;
@@ -155,11 +158,15 @@ fn a_fresh_au_chains_first_blocks_allocate_nothing_on_the_chain_thread() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "an injected allocation counter needs the macOS loader (DYLD_INSERT_LIBRARIES)"
+)]
 fn a_fresh_chains_first_blocks_allocate_nothing_on_the_chain_thread() {
     if lab_plugins::absent("a_fresh_chains_first_blocks_allocate_nothing_on_the_chain_thread") {
         return;
     }
-    let counter = lab_plugins::dir().join("libsummoner_lab_malloccount.dylib");
+    let counter = lab_plugins::at("libsummoner_lab_malloccount.dylib");
     assert!(counter.is_file(), "tools/build-plugins.sh");
     let dir = scratch("noalloc-first-block-counters");
     std::fs::create_dir_all(&dir).unwrap();

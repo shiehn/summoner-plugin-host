@@ -181,7 +181,7 @@ fn every_refusal_is_made_before_any_bundle_is_opened_and_touches_only_the_lab() 
     ) {
         return;
     }
-    let fswatch = lab_plugins::dir().join("libsummoner_lab_fswatch.dylib");
+    let fswatch = lab_plugins::at("libsummoner_lab_fswatch.dylib");
     assert!(fswatch.is_file(), "tools/build-plugins.sh first");
     let tag = std::process::id().to_string();
     let f = fixtures(&tag);
@@ -342,7 +342,7 @@ fn scratch_pin(pins: &Path) -> ScratchPin {
     ));
     let _ = std::fs::remove_dir_all(&stage);
     copy_tree(
-        &lab_plugins::dir().join("vst3/summoner-lab-gain.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-gain.vst3"),
         &stage.join("vst3/summoner-lab-gain.vst3"),
     );
     let nonce = format!(

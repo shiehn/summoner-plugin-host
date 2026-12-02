@@ -19,22 +19,31 @@ pub fn dir() -> PathBuf {
         _ => {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             let root = root.canonicalize().unwrap_or(root);
-            // Windows: without the `\?\` verbatim prefix `canonicalize` adds (the plugin gate takes plain paths).
+            // Windows: without the `\\?\` verbatim prefix `canonicalize` adds (the plugin gate takes plain paths).
             #[cfg(windows)]
             let root = match root.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
                 Some(s) if !s.starts_with(r"UNC\") => PathBuf::from(s),
                 _ => root,
             };
-            root.join("target.noindex/plugins")
+            root.join("target.noindex").join("plugins")
         }
     }
+}
+
+/// A path under [`dir`], `rel` written with `/` (`"vst3/summoner-lab-gain.vst3"`): joined component by component, so
+/// every separator is the platform's own (a mixed `\\` and `/` path is not a plain path, and the plugin gate refuses it).
+pub fn at(rel: impl AsRef<str>) -> PathBuf {
+    rel.as_ref()
+        .split('/')
+        .filter(|c| !c.is_empty())
+        .fold(dir(), |p, c| p.join(c))
 }
 
 /// Whether the lab plugins are absent (the test is then skipped, said on stderr); panics instead when
 /// `SUMMONER_REQUIRE_LAB_PLUGINS=1`.
 pub fn absent(test: &str) -> bool {
     // The marker every `tools/build-plugins.sh` run builds.
-    let marker = dir().join("vst3/summoner-lab-gain.vst3");
+    let marker = at("vst3/summoner-lab-gain.vst3");
     if marker.exists() {
         return false;
     }

@@ -63,6 +63,10 @@ fn run(inserted: &[&Path]) -> String {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "the recorders are macOS interposers (DYLD_INSERT_LIBRARIES)"
+)]
 fn only_the_two_recorders_from_the_lab_plugin_dir_are_allowed_injected() {
     if lab_plugins::absent("only_the_two_recorders_from_the_lab_plugin_dir_are_allowed_injected") {
         return;

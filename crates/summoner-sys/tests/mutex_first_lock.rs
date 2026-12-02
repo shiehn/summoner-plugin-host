@@ -47,11 +47,15 @@ fn mutex_child() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "an injected allocation counter needs the macOS loader (DYLD_INSERT_LIBRARIES)"
+)]
 fn a_fresh_mutexs_first_try_lock_on_another_thread() {
     if lab_plugins::absent("a_fresh_mutexs_first_try_lock_on_another_thread") {
         return;
     }
-    let counter = lab_plugins::dir().join("libsummoner_lab_malloccount.dylib");
+    let counter = lab_plugins::at("libsummoner_lab_malloccount.dylib");
     assert!(counter.is_file(), "tools/build-plugins.sh first");
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "mutex_child", "--nocapture", "--test-threads=1"])

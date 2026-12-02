@@ -263,8 +263,8 @@ fn a_latency_change_the_plugin_raises_on_its_own_is_applied_and_reaches_the_core
 fn latency_later_run(recorded: bool) -> usize {
     use crate::common::drive::{Bridged, Drive};
     const B: usize = 64;
-    let bundle = lab_plugins::dir().join("vst3/summoner-lab-hostile.vst3");
-    let fswatch = lab_plugins::dir().join("libsummoner_lab_fswatch.dylib");
+    let bundle = lab_plugins::at("vst3/summoner-lab-hostile.vst3");
+    let fswatch = lab_plugins::at("libsummoner_lab_fswatch.dylib");
     assert!(
         bundle.is_dir() && fswatch.is_file(),
         "tools/build-plugins.sh"
@@ -604,7 +604,7 @@ fn handover_steps_once(args: &[&str], disabled: bool) -> Attempt {
     let sine: std::sync::Arc<[f32]> = (0..frames)
         .map(|t| A * (w * t as f64).sin() as f32)
         .collect();
-    let bundle = lab_plugins::dir().join("vst3/summoner-lab-hostile.vst3");
+    let bundle = lab_plugins::at("vst3/summoner-lab-hostile.vst3");
     let mut cfg = Config::new(child_bin(), SR, crate::common::state_hasher());
     cfg.args = args.iter().map(Into::into).collect();
     let (bridge, rx) = start(cfg);
@@ -810,7 +810,7 @@ fn back_to_back_once() -> Attempt {
     let sine: std::sync::Arc<[f32]> = (0..frames)
         .map(|t| 0.5 * (w * t as f64).sin() as f32)
         .collect();
-    let bundle = lab_plugins::dir().join("vst3/summoner-lab-hostile.vst3");
+    let bundle = lab_plugins::at("vst3/summoner-lab-hostile.vst3");
     let mut cfg = Config::new(child_bin(), SR, crate::common::state_hasher());
     cfg.args = vec![
         "--test-cycle-hold-ms".into(),
@@ -1066,7 +1066,7 @@ fn restart_watch_chain(
     std::sync::Arc<summoner_rt::rt::ChainLink>,
     std::path::PathBuf,
 ) {
-    let bundle = lab_plugins::dir().join("vst3/summoner-lab-hostile.vst3");
+    let bundle = lab_plugins::at("vst3/summoner-lab-hostile.vst3");
     assert!(bundle.is_dir(), "tools/build-plugins.sh");
     let home = scratch(&format!("{name}-home"));
     std::fs::create_dir_all(home.join("Library/Logs")).unwrap();
@@ -1405,7 +1405,7 @@ impl RenderSet {
         use crate::common::drive::{Bridged, Drive, Input};
         use summoner_sys::bundle::{Bundle, Format};
 
-        let bundle = lab_plugins::dir().join("vst3/summoner-lab-hostile.vst3");
+        let bundle = lab_plugins::at("vst3/summoner-lab-hostile.vst3");
         Bundle::check_dev(&bundle, Format::Vst3).unwrap_or_else(|error| {
             panic!(
                 "hostile fixture {} is unavailable: {error}",

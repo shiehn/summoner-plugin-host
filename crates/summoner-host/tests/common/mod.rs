@@ -327,7 +327,7 @@ pub fn hostile_xml(variant: u32) -> String {
         cid[i * 4..i * 4 + 4].copy_from_slice(&l.to_be_bytes());
     }
     vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-hostile.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-hostile.vst3"),
         &cid,
         name,
     )
@@ -445,8 +445,8 @@ impl Rig {
         if bin == child_bin() {
             args.push("--test-no-activate".into());
         }
-        let fswatch = lab_plugins::dir().join("libsummoner_lab_fswatch.dylib");
-        let lookwatch = lab_plugins::dir().join("libsummoner_lab_lookwatch.dylib");
+        let fswatch = lab_plugins::at("libsummoner_lab_fswatch.dylib");
+        let lookwatch = lab_plugins::at("libsummoner_lab_lookwatch.dylib");
         assert!(
             !RECORDERS || (fswatch.is_file() && lookwatch.is_file()),
             "tools/build-plugins.sh"
@@ -693,7 +693,7 @@ pub fn gain_xml() -> String {
         cid[i * 4..i * 4 + 4].copy_from_slice(&l.to_be_bytes());
     }
     vst3_ref(
-        &lab_plugins::dir().join("vst3/summoner-lab-gain.vst3"),
+        &lab_plugins::at("vst3/summoner-lab-gain.vst3"),
         &cid,
         "Summoner Lab Gain",
     )

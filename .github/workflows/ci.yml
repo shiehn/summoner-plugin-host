@@ -123,3 +123,18 @@ jobs:
       # endpoints); its scan mode is unix only.
       - run: cargo clippy -p summoner-testkit --all-targets --locked -- -D warnings
       - run: cargo test -p summoner-testkit --locked --no-fail-fast
+      # The lab VST3 plugins on Windows (MSVC from the image's Visual Studio, through its developer shell), then the
+      # tests that load them, with the plugins required (a missing one fails instead of skipping). The AU tests and
+      # those that need the macOS recorders or an injected library are ignored on Windows, each with its reason.
+      - name: Build the lab plugins (MSVC)
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+          # A login shell, so Git Bash's own tools (shasum) are on its PATH; the developer shell's environment stays.
+          $here = (Get-Location).Path -replace '\\', '/'
+          & "$env:ProgramFiles/Git/bin/bash.exe" -lc "cd '$here' && tools/build-plugins.sh"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: SUMMONER_REQUIRE_LAB_PLUGINS=1 cargo test -p summoner-host --locked --no-fail-fast --features summoner-host/test-hooks,summoner-proc/test-hooks -- --test-threads 2
+      - run: SUMMONER_REQUIRE_LAB_PLUGINS=1 cargo test -p summoner-sys -p summoner-format-vst3 -p summoner-probe --locked --no-fail-fast --features summoner-sys/vst3,summoner-sys/lab-deaths -- --test-threads 2
