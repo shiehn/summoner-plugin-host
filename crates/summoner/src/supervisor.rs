@@ -152,6 +152,116 @@ pub fn region_flags(role: codec::Role) -> u32 {
     }
 }
 
+fn param_set_reply(
+    frame: &Frame,
+    expected: (u64, u32, u32),
+    correlated: bool,
+) -> Option<codec::ParamSetReply> {
+    if frame.header.is_error() {
+        return None;
+    }
+    let reply = frame.meta_as::<codec::ParamSetReply>().ok()?;
+    if correlated
+        && (frame.header.kind != kind::PARAM_SET
+            || (reply.chain_key, reply.slot, reply.plugin_id) != expected)
+    {
+        return None;
+    }
+    reply.value.is_finite().then_some(reply)
+}
+
+fn applied_edit_receipt(
+    frame: &Frame,
+    reply: &codec::StateGetReply,
+    expected: (u64, u32),
+    negotiated: bool,
+) -> Option<u64> {
+    let sequence = reply.applied_param_edit_seq?;
+    if sequence == 0
+        || !negotiated
+        || frame.header.is_error()
+        || frame.header.kind != kind::STATE_GET
+        || !reply.ok
+        || (reply.chain_key, reply.slot) != expected
+    {
+        return None;
+    }
+    matches!(
+        state_blob::decode(&frame.blob),
+        Ok(state_blob::Blob::Vst3 {
+            component: Some(_),
+            ..
+        })
+    )
+    .then_some(sequence)
+}
+
+#[cfg(test)]
+mod param_receipt_reply_tests {
+    use super::*;
+
+    fn response<T: serde::Serialize>(kind: u16, flags: u16, reply: &T, blob: &[u8]) -> Frame {
+        let encoded = codec::encode_msg(kind, flags, 37, reply, blob);
+        let mut frames = Vec::new();
+        codec::Decoder::new(codec::Direction::ToHost)
+            .feed(&encoded, &mut |frame| frames.push(frame))
+            .unwrap();
+        frames.pop().unwrap()
+    }
+
+    #[test]
+    fn correlated_param_reply_checks_opcode_and_the_complete_target() {
+        let acknowledged = codec::ParamSetReply::new(7, 1, 9, 0.25);
+        let frame = response(kind::PARAM_SET, codec::FF_REPLY, &acknowledged, &[]);
+        assert!(param_set_reply(&frame, (7, 1, 9), true).is_some());
+        for wrong in [(8, 1, 9), (7, 2, 9), (7, 1, 10)] {
+            assert!(param_set_reply(&frame, wrong, true).is_none());
+        }
+        assert!(param_set_reply(&frame, (8, 1, 9), false).is_some());
+        let wrong_opcode = response(kind::PARAM_LIST, codec::FF_REPLY, &acknowledged, &[]);
+        assert!(param_set_reply(&wrong_opcode, (7, 1, 9), true).is_none());
+    }
+
+    #[test]
+    fn only_a_negotiated_and_matching_component_capture_carries_receipt() {
+        let mut snapshot = codec::StateGetReply::new(7, 1, 9, true, None, None);
+        snapshot.applied_param_edit_seq = Some(3);
+        let blob = state_blob::encode(&state_blob::Blob::Vst3 {
+            component: Some(&[1, 2]),
+            controller: None,
+        })
+        .unwrap();
+        let frame = response(kind::STATE_GET, codec::FF_REPLY, &snapshot, &blob);
+        assert_eq!(
+            applied_edit_receipt(&frame, &snapshot, (7, 1), true),
+            Some(3)
+        );
+        assert_eq!(applied_edit_receipt(&frame, &snapshot, (7, 1), false), None);
+        assert_eq!(applied_edit_receipt(&frame, &snapshot, (7, 0), true), None);
+
+        let controller_only = state_blob::encode(&state_blob::Blob::Vst3 {
+            component: None,
+            controller: Some(&[1, 2]),
+        })
+        .unwrap();
+        let frame = response(
+            kind::STATE_GET,
+            codec::FF_REPLY,
+            &snapshot,
+            &controller_only,
+        );
+        assert_eq!(applied_edit_receipt(&frame, &snapshot, (7, 1), true), None);
+
+        snapshot.ok = false;
+        let frame = response(kind::STATE_GET, codec::FF_REPLY, &snapshot, &blob);
+        assert_eq!(applied_edit_receipt(&frame, &snapshot, (7, 1), true), None);
+        snapshot.ok = true;
+        snapshot.applied_param_edit_seq = Some(0);
+        let frame = response(kind::STATE_GET, codec::FF_REPLY, &snapshot, &blob);
+        assert_eq!(applied_edit_receipt(&frame, &snapshot, (7, 1), true), None);
+    }
+}
+
 /// Every save point's burst budget (it applies at every save).
 pub const BURST_BUDGET: Duration = Duration::from_millis(150);
 /// A burst's byte budget, enforced as reads arrive (also the codec's blob cap).
@@ -189,6 +299,8 @@ pub struct Fresh {
     pub sha256_hex: String,
     /// Whether the slot's editor was open since its last completed read (the user moved it).
     pub editor_moved: bool,
+    /// The applied parameter edit prefix for these exact state bytes, when negotiated and known.
+    pub applied_param_edit_seq: Option<u64>,
 }
 
 impl Fresh {
@@ -210,6 +322,7 @@ impl Fresh {
             blob,
             sha256_hex,
             editor_moved,
+            applied_param_edit_seq: None,
         }
     }
 }
@@ -511,6 +624,8 @@ pub struct Config {
     pub env: Vec<(OsString, OsString)>,
     /// The id the `hello` names (`live` by default).
     pub child_id: String,
+    /// Request correlated parameter edit receipts from a child which confirms support.
+    pub request_param_edit_receipts: bool,
     /// The supervisor's clock (the system clock by default; tests pass a manual one).
     pub clock: Arc<dyn Clock>,
     /// The supervisor's timer tick (250 ms).
@@ -596,6 +711,7 @@ impl Config {
             crash_log: None,
             env: std::env::vars_os().collect(),
             child_id: "live".into(),
+            request_param_edit_receipts: false,
             clock: crate::clock::SystemClock::new(),
             tick: Duration::from_millis(250),
             backoff: [
@@ -755,6 +871,21 @@ pub enum Command {
         /// The slot, in chain order.
         slot: u32,
     },
+    /// Verify that a render instance's component state includes a queued edit.
+    VerifyRenderEdit {
+        /// The exact render chain.
+        key: u64,
+        /// The slot in chain order.
+        slot: u32,
+        /// The child that acknowledged the edit before rendering.
+        incarnation: u64,
+        /// The greatest acknowledged edit sequence for this slot and pass.
+        sequence: u64,
+        /// The chain latency the pass was compiled with.
+        latency: u32,
+        /// Whether the captured component bytes establish application.
+        reply: SyncSender<bool>,
+    },
     /// One `param.list` page of a slot, `count` (≤ [`PARAM_PAGE`]) parameters from `offset`,
     /// answered by [`Event::ParamList`]. MainThread in the child (it waits behind a running plugin op).
     ParamList {
@@ -785,6 +916,19 @@ pub enum Command {
         plugin_id: u32,
         /// The normalized value, 0 to 1.
         value: f32,
+    },
+    /// Set a parameter and return the caller's request identity with the wire reply.
+    ParamSetCorrelated {
+        /// The chain's key.
+        key: u64,
+        /// The slot, in chain order.
+        slot: u32,
+        /// The plugin's parameter id.
+        plugin_id: u32,
+        /// The normalized value, 0 to 1.
+        value: f32,
+        /// The caller's outstanding request identity.
+        request_id: u64,
     },
     /// Open the slot's editor window in the child. `guard_reset` asks for the editor-reset guard. A render
     /// chain never gets
@@ -1162,6 +1306,25 @@ pub enum Event {
         ok: bool,
         /// The read-back, clamped to [0, 1].
         value: f32,
+    },
+    /// Acceptance of a correlated set; this is not evidence of processor application.
+    ParamSetCorrelated {
+        /// The chain's key.
+        key: u64,
+        /// The slot, in chain order.
+        slot: u32,
+        /// The plugin's parameter id.
+        plugin_id: u32,
+        /// The caller's outstanding request identity.
+        request_id: u64,
+        /// The supervisor's current child incarnation.
+        incarnation: u64,
+        /// Whether the set was accepted.
+        ok: bool,
+        /// The immediate read-back, clamped to [0, 1].
+        value: f32,
+        /// This slot instance's sequence for the accepted edit, if negotiated and known.
+        param_edit_seq: Option<u64>,
     },
     /// The generations poll found these slots moved (control marks them dirty); also a read outside a burst
     /// whose generation is above the last one seen, just before its `StateRead` (or `StateRefused`).
@@ -2008,6 +2171,14 @@ enum Pending {
         slot: u32,
         burst: Option<u64>,
     },
+    VerifyRenderEdit {
+        key: u64,
+        slot: u32,
+        incarnation: u64,
+        sequence: u64,
+        latency: u32,
+        reply: SyncSender<bool>,
+    },
     /// A chain-mate's read before an abandoned slot's chain is reloaded.
     ReloadRead {
         key: u64,
@@ -2024,6 +2195,7 @@ enum Pending {
         key: u64,
         slot: u32,
         plugin_id: u32,
+        request_id: Option<u64>,
     },
     /// `slot.setEnabled`'s reply (`ok: false` is logged; the spec already holds the flag).
     SlotEnabled,
@@ -2161,6 +2333,7 @@ struct Child {
     up_at: Duration,
     /// The reply to `hello` was decoded and passed the major check. Until then only `hello` is sent.
     hello_ok: bool,
+    param_edit_receipts: bool,
     finalize_render: bool,
     /// When the unverified `hello` becomes a no-blame kill (the hello's send time + [`Config::hello_deadline`]).
     hello_by: Duration,
@@ -2515,6 +2688,7 @@ impl Supervisor {
             page,
             up_at: now,
             hello_ok: false,
+            param_edit_receipts: false,
             finalize_render: false,
             hello_by: now + self.cfg.hello_deadline,
             hello_sent: std::time::Instant::now(),
@@ -2529,7 +2703,8 @@ impl Supervisor {
             queue: VecDeque::new(),
             hold_seen: 0,
         });
-        let hello = codec::Hello::new(self.cfg.child_id.clone(), page_objs.len() as u32);
+        let mut hello = codec::Hello::new(self.cfg.child_id.clone(), page_objs.len() as u32);
+        hello.param_edit_receipts = self.cfg.request_param_edit_receipts;
         self.request(kind::HELLO, &hello, &[], page_objs, Pending::Hello);
         // The deadline runs from the hello's send (`request` writes it at once; a stall there is a Stall kill).
         let sent = self.now();
@@ -3006,6 +3181,43 @@ impl Supervisor {
                     },
                 );
             }
+            Command::VerifyRenderEdit {
+                key,
+                slot,
+                incarnation,
+                sequence,
+                latency,
+                reply,
+            } => {
+                let render = self.chains.get(&key).is_some_and(|chain| {
+                    chain.ready
+                        && !chain.down
+                        && chain.spec.role == codec::Role::Render
+                        && chain.latency == latency
+                });
+                if render
+                    && incarnation == self.incarnation
+                    && sequence != 0
+                    && self.param_edit_receipts()
+                {
+                    self.request(
+                        kind::STATE_GET,
+                        &codec::StateGet::new(key, slot, false),
+                        &[],
+                        Vec::new(),
+                        Pending::VerifyRenderEdit {
+                            key,
+                            slot,
+                            incarnation,
+                            sequence,
+                            latency,
+                            reply,
+                        },
+                    );
+                } else {
+                    let _ = reply.try_send(false);
+                }
+            }
             Command::ParamList {
                 key,
                 slot,
@@ -3094,29 +3306,14 @@ impl Supervisor {
                 slot,
                 plugin_id,
                 value,
-            } => {
-                if !self.verified() || !value.is_finite() {
-                    self.emit(Event::ParamSet {
-                        key,
-                        slot,
-                        plugin_id,
-                        ok: false,
-                        value: 0.0,
-                    });
-                } else {
-                    self.request(
-                        kind::PARAM_SET,
-                        &codec::ParamSet::new(key, slot, plugin_id, value.clamp(0.0, 1.0)),
-                        &[],
-                        Vec::new(),
-                        Pending::ParamSet {
-                            key,
-                            slot,
-                            plugin_id,
-                        },
-                    );
-                }
-            }
+            } => self.send_param_set(key, slot, plugin_id, value, None),
+            Command::ParamSetCorrelated {
+                key,
+                slot,
+                plugin_id,
+                value,
+                request_id,
+            } => self.send_param_set(key, slot, plugin_id, value, Some(request_id)),
             Command::EditorOpen {
                 key,
                 slot,
@@ -3484,6 +3681,34 @@ impl Supervisor {
                 Some(Pending::StateGet { key, slot, burst }) => {
                     self.on_state_get(&f, key, slot, burst)
                 }
+                Some(Pending::VerifyRenderEdit {
+                    key,
+                    slot,
+                    incarnation,
+                    sequence,
+                    latency,
+                    reply,
+                }) => {
+                    let applied = incarnation == self.incarnation
+                        && self.chains.get(&key).is_some_and(|chain| {
+                            chain.ready
+                                && !chain.down
+                                && chain.spec.role == codec::Role::Render
+                                && chain.latency == latency
+                        })
+                        && f.meta_as::<codec::StateGetReply>()
+                            .ok()
+                            .and_then(|snapshot| {
+                                applied_edit_receipt(
+                                    &f,
+                                    &snapshot,
+                                    (key, slot),
+                                    self.param_edit_receipts(),
+                                )
+                            })
+                            .is_some_and(|applied| applied >= sequence);
+                    let _ = reply.try_send(applied);
+                }
                 Some(Pending::ReloadRead { key, slot }) => self.on_reload_read(&f, key, slot),
                 Some(Pending::ParamList {
                     key,
@@ -3495,7 +3720,8 @@ impl Supervisor {
                     key,
                     slot,
                     plugin_id,
-                }) => self.on_param_set(&f, key, slot, plugin_id),
+                    request_id,
+                }) => self.on_param_set(&f, key, slot, plugin_id, request_id),
                 Some(Pending::LogSet { levels }) => self.on_log_set(&f, levels),
                 Some(Pending::EditorOpen { key, slot }) => {
                     // Read leniently: a receipt without the key (every unix child's `{}`), or one this host cannot
@@ -3789,7 +4015,7 @@ impl Supervisor {
             }
             kind::EDITOR_CLOSED => {
                 if let Ok(m) = f.meta_as::<codec::EditorClosed>() {
-                    self.read_arrived(m.chain_key, m.slot, m.child_gen, f.blob, None);
+                    self.read_arrived(m.chain_key, m.slot, m.child_gen, f.blob, None, None);
                     // the window is gone (a close the host application did not ask for included: the close button).
                     if let Some(s) = self
                         .chains
@@ -3965,7 +4191,7 @@ impl Supervisor {
             self.too_large(key, slot, child_gen, bytes, None);
         } else if !f.header.is_error() {
             // An ordinary read too: control adopts it (StateRead), or hears the refusal (StateRefused).
-            self.read_arrived(key, slot, child_gen, f.blob.clone(), None);
+            self.read_arrived(key, slot, child_gen, f.blob.clone(), None, None);
         }
         let Some(i) = pending else {
             return; // late: the reload went on with the stored blob
@@ -4154,6 +4380,8 @@ impl Supervisor {
                 .child_protocol
                 .store(m.protocol, Ordering::Relaxed);
             c.hello_ok = true;
+            c.param_edit_receipts =
+                m.confirms_param_edit_receipts(self.cfg.request_param_edit_receipts);
             c.finalize_render = m.finalize_render;
             // Send -> verified, and posix_spawn's start -> verified (the budgets, 100 ms warm and 500 ms cold,
             // are asserted in the timing suite).
@@ -4499,14 +4727,41 @@ impl Supervisor {
         });
     }
 
-    fn on_param_set(&mut self, f: &Frame, key: u64, slot: u32, plugin_id: u32) {
-        let reply = if f.header.is_error() {
-            None
-        } else {
-            f.meta_as::<codec::ParamSetReply>()
-                .ok()
-                .filter(|m| m.value.is_finite())
-        };
+    fn send_param_set(
+        &mut self,
+        key: u64,
+        slot: u32,
+        plugin_id: u32,
+        value: f32,
+        request_id: Option<u64>,
+    ) {
+        if !self.verified() || !value.is_finite() {
+            self.emit_param_set(key, slot, plugin_id, request_id, None);
+            return;
+        }
+        self.request(
+            kind::PARAM_SET,
+            &codec::ParamSet::new(key, slot, plugin_id, value.clamp(0.0, 1.0)),
+            &[],
+            Vec::new(),
+            Pending::ParamSet {
+                key,
+                slot,
+                plugin_id,
+                request_id,
+            },
+        );
+    }
+
+    fn on_param_set(
+        &mut self,
+        f: &Frame,
+        key: u64,
+        slot: u32,
+        plugin_id: u32,
+        request_id: Option<u64>,
+    ) {
+        let reply = param_set_reply(f, (key, slot, plugin_id), request_id.is_some());
         if f.header.is_error()
             && let Ok(e) = f.meta_as::<codec::ErrorReply>()
         {
@@ -4516,13 +4771,48 @@ impl Supervisor {
                 e.message
             );
         }
-        self.emit(Event::ParamSet {
-            key,
-            slot,
-            plugin_id,
-            ok: reply.is_some(),
-            value: reply.map_or(0.0, |m| m.value.clamp(0.0, 1.0)),
-        });
+        self.emit_param_set(key, slot, plugin_id, request_id, reply);
+    }
+
+    fn emit_param_set(
+        &self,
+        key: u64,
+        slot: u32,
+        plugin_id: u32,
+        request_id: Option<u64>,
+        reply: Option<codec::ParamSetReply>,
+    ) {
+        let ok = reply.is_some();
+        let value = reply.as_ref().map_or(0.0, |m| m.value.clamp(0.0, 1.0));
+        let param_edit_seq = reply
+            .and_then(|m| m.param_edit_seq)
+            .filter(|seq| *seq != 0 && self.param_edit_receipts());
+        let event = match request_id {
+            Some(request_id) => Event::ParamSetCorrelated {
+                key,
+                slot,
+                plugin_id,
+                request_id,
+                incarnation: self.incarnation,
+                ok,
+                value,
+                param_edit_seq,
+            },
+            None => Event::ParamSet {
+                key,
+                slot,
+                plugin_id,
+                ok,
+                value,
+            },
+        };
+        self.emit(event);
+    }
+
+    fn param_edit_receipts(&self) -> bool {
+        self.child
+            .as_ref()
+            .is_some_and(|c| c.param_edit_receipts && !c.dead)
     }
 
     fn on_state_get(&mut self, f: &Frame, key: u64, slot: u32, burst: Option<u64>) {
@@ -4532,7 +4822,8 @@ impl Supervisor {
             if let Some(bytes) = m.too_large() {
                 self.too_large(key, slot, m.child_gen, bytes, burst);
             } else {
-                self.read_arrived(key, slot, m.child_gen, f.blob.clone(), burst);
+                let applied = applied_edit_receipt(f, &m, (key, slot), self.param_edit_receipts());
+                self.read_arrived(key, slot, m.child_gen, f.blob.clone(), burst, applied);
             }
         }
         self.burst_answered(burst, key, slot);
@@ -4571,6 +4862,7 @@ impl Supervisor {
         child_gen: u64,
         blob: Vec<u8>,
         burst: Option<u64>,
+        applied_param_edit_seq: Option<u64>,
     ) {
         let now = self.now();
         // The host application checks the frame only. A refused blob is not stored, and the read counts as failed: the slot
@@ -4660,8 +4952,9 @@ impl Supervisor {
         {
             // The byte budget counts as reads arrive.
             b.bytes = b.bytes.saturating_add(blob.len() as u64);
-            b.fresh
-                .push(Fresh::new(key, slot, child_gen, blob, sha, user));
+            let mut fresh = Fresh::new(key, slot, child_gen, blob, sha, user);
+            fresh.applied_param_edit_seq = applied_param_edit_seq;
+            b.fresh.push(fresh);
             return;
         }
         // A late read (or an editor close): an ordinary state change for control.
@@ -5800,7 +6093,8 @@ impl Supervisor {
             }
             Event::StateRead { key, slot, .. }
             | Event::ParamList { key, slot, .. }
-            | Event::ParamSet { key, slot, .. } => {
+            | Event::ParamSet { key, slot, .. }
+            | Event::ParamSetCorrelated { key, slot, .. } => {
                 rec!(
                     self,
                     Level::Trace,

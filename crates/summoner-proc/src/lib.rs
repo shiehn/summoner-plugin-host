@@ -325,6 +325,10 @@ pub trait Plugin: Send + Sync {
             second: None,
         })
     }
+    /// Read state chunks together with the negotiated processor edit prefix, if these bytes can be certified.
+    fn get_state_chunks_with_edit_receipt(&self) -> Result<(Chunks, Option<u64>), Error> {
+        self.get_state_chunks().map(|chunks| (chunks, None))
+    }
     /// `editor.open`. Returns true when the slot now counts as having an editor open (the test double's "editor" is a
     /// user edit that moves the state).
     fn open_editor(&self) -> bool {
@@ -369,6 +373,14 @@ pub trait Plugin: Send + Sync {
     /// read-back by [`Plugin::param_value`]'s rule, or why it was refused (no such parameter).
     fn host_set(&self, plugin_id: u32, _value: f32) -> Result<f32, Error> {
         Err(format!("no parameter {plugin_id}").into())
+    }
+    /// Accept a host edit and return its slot-local sequence when this format supports processor receipts.
+    fn host_set_with_edit_receipt(
+        &self,
+        plugin_id: u32,
+        value: f32,
+    ) -> Result<(f32, Option<u64>), Error> {
+        self.host_set(plugin_id, value).map(|value| (value, None))
     }
     /// A host set still waits for the processor to take it (the host moves the slot's `childGen` again
     /// once none does). Message thread.

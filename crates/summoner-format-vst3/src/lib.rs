@@ -96,6 +96,8 @@ fn module(path: &Path) -> Result<Arc<Module>, String> {
     Ok(m)
 }
 
+mod param_receipts;
+
 struct Param {
     info: Option<ParamInfo>,
     /// The info succeeded and its id is not an earlier index's.
@@ -109,6 +111,7 @@ struct Pending {
     /// For the controller (`setParamNormalized`, message thread: [`Vst3Plugin::flush_controller`]): a value
     /// set off the message thread is cached until then.
     ctl_dirty: AtomicBool,
+    receipt: param_receipts::Parameter,
 }
 
 struct Inner {
@@ -138,6 +141,7 @@ struct Inner {
     /// Region values for indices that may not be driven, dropped (chain thread).
     dropped: AtomicU64,
     pending: Box<[Pending]>,
+    receipts: param_receipts::Receipts,
     /// Every claimed index's `param.list` description (protocol 3.7), made at load.
     metas: Vec<ParamMeta>,
     /// `IMidiMapping`, per channel × controller: the parameter id, or [`NO_PARAM`]. Written on the message thread (at
@@ -145,6 +149,13 @@ struct Inner {
     /// re-read in flight may take some controllers' new mapping and others' old one, never anything else.
     cc: Box<[AtomicU32]>,
     buses: Buses,
+}
+
+impl Inner {
+    fn invalidate_param_receipts(&self) {
+        self.receipts
+            .invalidate(self.pending.iter().map(|p| &p.receipt));
+    }
 }
 
 /// A loaded VST3 slot.
@@ -306,6 +317,7 @@ fn load_why(d: &desc::Description, ch_in: u32, ch_out: u32) -> Result<Vst3Plugin
             value: AtomicU64::new(0),
             dirty: AtomicBool::new(false),
             ctl_dirty: AtomicBool::new(false),
+            receipt: param_receipts::Parameter::default(),
         })
         .collect();
     Ok(Vst3Plugin(Arc::new(Inner {
@@ -320,6 +332,7 @@ fn load_why(d: &desc::Description, ch_in: u32, ch_out: u32) -> Result<Vst3Plugin
         titles,
         dropped: AtomicU64::new(0),
         pending,
+        receipts: param_receipts::Receipts::default(),
         metas,
         cc,
         buses,
@@ -387,11 +400,49 @@ impl Vst3Plugin {
         inst.state(which)
     }
 
+    fn set_host_parameter(
+        &self,
+        plugin_id: u32,
+        value: f32,
+        track_receipt: bool,
+    ) -> Result<(f32, Option<u64>), summoner_proc::Error> {
+        let Some(index) = self
+            .0
+            .params
+            .iter()
+            .position(|p| p.valid && p.info.as_ref().is_some_and(|i| i.id == plugin_id))
+            // A mutation routes arbitrary ids to the first parameter; the real path refuses.
+            .or(cfg!(mutant_param_set_any_id).then_some(0))
+        else {
+            return Err(format!("no parameter {plugin_id}").into());
+        };
+        let sequence = {
+            let inst = self.0.inst.lock().unwrap();
+            let queue = || self.set_param(index as u32, value);
+            let sequence = if track_receipt {
+                self.0
+                    .receipts
+                    .accept(&self.0.pending[index].receipt, value, queue)
+            } else {
+                queue();
+                None
+            };
+            self.flush_controller(&inst);
+            sequence
+        };
+        Ok((self.param_value(index as u32), sequence))
+    }
+
     /// Sets the component chunk (`which` 0) or the controller chunk (1), raw; the latency is read again after it.
     pub fn set_chunk(&self, which: i32, bytes: &[u8]) -> Result<(), sys::Error> {
         let inst = self.0.inst.lock().unwrap();
         self.flush_controller(&inst);
         let r = inst.set_state(which, bytes);
+        // `--cfg mutant_set_chunk_keeps_receipts` (never in a normal build) keeps them:
+        // param_set's `an_explicit_state_after_delivered_edits_voids_their_receipt` fails.
+        if which == 0 && !cfg!(mutant_set_chunk_keeps_receipts) {
+            self.0.invalidate_param_receipts();
+        }
         self.0.latency.store(inst.latency(), Ordering::Relaxed);
         r
     }
@@ -475,24 +526,16 @@ impl Plugin for Vst3Plugin {
     /// A value from the host: queued for the processor's next block (the region path's atomics) and told to the
     /// controller now (the dispatcher's flush, here at once).
     fn host_set(&self, plugin_id: u32, value: f32) -> Result<f32, summoner_proc::Error> {
-        let why = || -> Result<f32, String> {
-            let index = self
-                .0
-                .params
-                .iter()
-                .position(|p| p.valid && p.info.as_ref().is_some_and(|i| i.id == plugin_id))
-                // `--cfg mutant_param_set_any_id` (never in a normal build): an unknown id sets index 0;
-                // host/tests/param_set.rs's refusal test fails.
-                .or(cfg!(mutant_param_set_any_id).then_some(0))
-                .ok_or_else(|| format!("no parameter {plugin_id}"))?;
-            self.set_param(index as u32, value);
-            {
-                let inst = self.0.inst.lock().unwrap();
-                self.flush_controller(&inst);
-            }
-            Ok(self.param_value(index as u32))
-        };
-        why().map_err(summoner_proc::Error::from)
+        self.set_host_parameter(plugin_id, value, false)
+            .map(|(value, _)| value)
+    }
+
+    fn host_set_with_edit_receipt(
+        &self,
+        plugin_id: u32,
+        value: f32,
+    ) -> Result<(f32, Option<u64>), summoner_proc::Error> {
+        self.set_host_parameter(plugin_id, value, true)
     }
 
     fn host_set_pending(&self) -> bool {
@@ -632,6 +675,21 @@ impl Plugin for Vst3Plugin {
         Ok(Chunks::new(self.chunk(0).ok(), self.chunk(1).ok()))
     }
 
+    fn get_state_chunks_with_edit_receipt(
+        &self,
+    ) -> Result<(Chunks, Option<u64>), summoner_proc::Error> {
+        let before = self.0.receipts.snapshot();
+        let chunks = self.get_state_chunks()?;
+        let sequence = if chunks.first.is_some() {
+            self.0
+                .receipts
+                .captured(before, self.0.pending.iter().map(|p| &p.receipt))
+        } else {
+            None
+        };
+        Ok((chunks, sequence))
+    }
+
     fn prepare(&self, rate: f64, max_frames: usize) -> Box<dyn Dsp> {
         self.prepare_mode(rate, max_frames, false)
     }
@@ -652,6 +710,7 @@ impl Plugin for Vst3Plugin {
             )
             .map_err(|e| eprintln!("[summoner-vst3] {}: prepare: {e:?}", i.name))
             .ok();
+        i.invalidate_param_receipts();
         i.latency.store(inst.latency(), Ordering::Relaxed);
         i.active_latency.store(inst.latency(), Ordering::Relaxed);
         settle_after_cycle(i, &inst, start);
@@ -673,6 +732,7 @@ impl Plugin for Vst3Plugin {
             points: summoner_proc::RtVec::new(max_points, Point::default()),
             notes: summoner_proc::RtVec::new(MAX_NOTES, Note::default()),
             edits: summoner_proc::RtVec::new(MAX_EDITS, (0, 0.0)),
+            accepted_points: summoner_proc::RtVec::new(i.params.len(), (0, 0)),
         };
         Box::new(dsp)
     }
@@ -683,7 +743,7 @@ struct Vst3Dsp {
     inner: Arc<Inner>,
     /// The input bus's copy of the block, one line per bus channel: the block's channel, or zeros past the block's
     /// width (the outputs are written in place into the block's channels).
-    /// All five in the wired arena (made at prepare, on the message thread).
+    /// The scratch is allocated in the wired arena at prepare, on the message thread.
     inputs: runecraft_rt::arena::ArenaSlice<runecraft_rt::arena::ArenaSlice<f32>>,
     /// The output bus's channels past a 2-wide block (a main bus the plugin kept wider than stereo): written by the
     /// plugin and dropped (only the block's channels are copied back).
@@ -692,6 +752,8 @@ struct Vst3Dsp {
     notes: summoner_proc::RtVec<Note>,
     /// This block's controller edits, the last value per id (fixed capacity: never grows).
     edits: summoner_proc::RtVec<(u32, f64)>,
+    /// Parameter index and accepted sequence, for points actually enqueued this block.
+    accepted_points: summoner_proc::RtVec<(u32, u32)>,
 }
 
 impl Vst3Dsp {
@@ -739,6 +801,7 @@ impl Dsp for Vst3Dsp {
             None => Err("not prepared".into()),
         };
         let inst = self.inner.inst.lock().unwrap();
+        self.inner.invalidate_param_receipts();
         self.inner.latency.store(inst.latency(), Ordering::Relaxed);
         self.inner
             .active_latency
@@ -755,17 +818,27 @@ impl Dsp for Vst3Dsp {
         self.points.clear();
         self.notes.clear();
         let inner = self.inner.clone();
-        for (p, param) in inner.pending.iter().zip(&inner.params) {
+        let delivery = inner.receipts.block();
+        self.accepted_points.clear();
+        for (index, (p, param)) in inner.pending.iter().zip(&inner.params).enumerate() {
             if let Some(info) = param.info.as_ref().filter(|_| param.valid)
                 && p.dirty.swap(false, Ordering::Acquire)
             {
-                self.push_point(Point {
+                let value = f64::from_bits(p.value.load(Ordering::Relaxed));
+                let admitted = self.points.push(Point {
                     id: info.id,
                     offset: 0,
-                    value: f64::from_bits(p.value.load(Ordering::Relaxed)),
+                    value,
                 });
+                if admitted
+                    && delivery.is_some()
+                    && let Some(sequence) = p.receipt.matching(value as f32)
+                {
+                    let _ = self.accepted_points.push((index as u32, sequence));
+                }
             }
         }
+        let host_points = self.points.len();
         for m in b.midi {
             self.midi(m.offset as i32, m.byte(0), m.byte(1), m.byte(2));
         }
@@ -875,6 +948,25 @@ impl Dsp for Vst3Dsp {
             notes: &self.notes,
             transport: &transport,
         });
+        if let Some(delivery) = delivery {
+            // Other points may supersede host values at the same offset.
+            if r.is_err() {
+                delivery.invalidate(inner.pending.iter().map(|p| &p.receipt));
+            } else if self.points.len() == host_points && delivery.stable() {
+                for &(index, sequence) in self.accepted_points.iter() {
+                    inner.pending[index as usize].receipt.delivered(sequence);
+                }
+                // A state set racing these stores: re-checked after them, and this block's deliveries voided if the
+                // component was replaced meanwhile (only theirs); an edit of another parameter meanwhile leaves them.
+                if !delivery.state_stable() {
+                    delivery.invalidate(
+                        self.accepted_points
+                            .iter()
+                            .map(|&(index, _)| &inner.pending[index as usize].receipt),
+                    );
+                }
+            }
+        }
         // A failed block (a C++ exception caught by the shim, or the plugin's own failure): THREW and silent.
         r.is_ok()
     }

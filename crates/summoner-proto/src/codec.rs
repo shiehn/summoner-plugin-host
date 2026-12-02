@@ -633,6 +633,9 @@ pub struct Hello {
     pub child_id: String,
     /// The handles riding with the frame (the child page: 1).
     pub fds: u32,
+    /// Whether the supervisor requests correlated processor edit receipts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub param_edit_receipts: bool,
 }
 
 impl Hello {
@@ -640,7 +643,11 @@ impl Hello {
     /// at its default here.
     #[inline]
     pub fn new(child_id: String, fds: u32) -> Hello {
-        Hello { child_id, fds }
+        Hello {
+            child_id,
+            fds,
+            param_edit_receipts: false,
+        }
     }
 }
 
@@ -651,7 +658,7 @@ impl Hello {
 pub struct HelloReply {
     /// The child's process id.
     pub pid: u32,
-    /// The protocol it speaks, `major << 16 | minor` ([`crate::layout::ABI_VERSION`]).
+    /// The child's control protocol, `major << 16 | minor`. Region versions are negotiated separately.
     pub protocol: u32,
     /// The child id it was given, echoed.
     pub child_id: String,
@@ -671,6 +678,22 @@ pub struct HelloReply {
     /// Whether this child implements `chain.finalizeRender`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub finalize_render: bool,
+    /// Whether the child accepted the parameter-edit receipt offer for this connection.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub param_edit_receipts: bool,
+}
+
+/// 4.2 negotiates optional processor receipts on the control channel without changing the shared region.
+pub const PARAM_EDIT_RECEIPTS_PROTOCOL: u32 = (4 << 16) | 2;
+
+impl HelloReply {
+    /// True for a mutually requested, confirmed capability on a compatible 4.2 or later peer.
+    pub fn confirms_param_edit_receipts(&self, requested: bool) -> bool {
+        requested
+            && self.param_edit_receipts
+            && self.protocol >> 16 == PARAM_EDIT_RECEIPTS_PROTOCOL >> 16
+            && (self.protocol & 0xffff) >= (PARAM_EDIT_RECEIPTS_PROTOCOL & 0xffff)
+    }
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -1550,6 +1573,9 @@ pub struct StateGetReply {
     /// With `tooLarge`: the framed state blob's size the child measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    /// The accepted parameter-edit prefix represented by these exact component bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_param_edit_seq: Option<u64>,
 }
 
 impl StateGetReply {
@@ -1571,6 +1597,7 @@ impl StateGetReply {
             ok,
             reason,
             bytes,
+            applied_param_edit_seq: None,
         }
     }
 }
@@ -1584,6 +1611,7 @@ impl Default for StateGetReply {
             ok: true,
             reason: None,
             bytes: None,
+            applied_param_edit_seq: None,
         }
     }
 }
@@ -1937,6 +1965,9 @@ pub struct ParamSetReply {
     pub plugin_id: u32,
     /// The value read back after the set.
     pub value: f32,
+    /// This accepted edit's nonzero sequence within the native slot instance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub param_edit_seq: Option<u64>,
 }
 
 impl ParamSetReply {
@@ -1949,6 +1980,7 @@ impl ParamSetReply {
             slot,
             plugin_id,
             value,
+            param_edit_seq: None,
         }
     }
 }
@@ -2727,11 +2759,91 @@ mod tests {
     }
 
     #[test]
+    fn param_receipts_require_both_peers_and_the_additive_revision() {
+        let mut offer: Hello = parse_meta(br#"{"childId":"live","fds":1}"#).unwrap();
+        let mut reply: HelloReply = parse_meta(br#"{"protocol":262145}"#).unwrap();
+        assert!(!reply.confirms_param_edit_receipts(offer.param_edit_receipts));
+        offer.param_edit_receipts = true;
+        assert!(
+            !reply.confirms_param_edit_receipts(offer.param_edit_receipts),
+            "old Windows child"
+        );
+        reply.param_edit_receipts = true;
+        assert!(
+            !reply.confirms_param_edit_receipts(offer.param_edit_receipts),
+            "4.1 cannot enable it"
+        );
+        reply.protocol = (4 << 16) | 2;
+        assert!(reply.confirms_param_edit_receipts(offer.param_edit_receipts));
+        offer.param_edit_receipts = false;
+        assert!(
+            !reply.confirms_param_edit_receipts(offer.param_edit_receipts),
+            "old supervisor"
+        );
+        offer.param_edit_receipts = true;
+        reply.protocol = 5 << 16;
+        assert!(
+            !reply.confirms_param_edit_receipts(offer.param_edit_receipts),
+            "different major"
+        );
+    }
+
+    #[test]
+    fn param_receipts_leave_legacy_wire_bytes_unchanged() {
+        let legacy_ack = br#"{"chainKey":7,"slot":0,"pluginId":11,"value":0.5}"#;
+        let legacy_state = br#"{"chainKey":7,"slot":0,"childGen":9}"#;
+        let mut ack: ParamSetReply = parse_meta(legacy_ack).unwrap();
+        let mut state: StateGetReply = parse_meta(legacy_state).unwrap();
+        assert_eq!(ack.param_edit_seq, None);
+        assert_eq!(state.applied_param_edit_seq, None);
+        assert_eq!(serde_json::to_vec(&ack).unwrap(), legacy_ack);
+        assert_eq!(serde_json::to_vec(&state).unwrap(), legacy_state);
+        ack.param_edit_seq = Some(3);
+        state.applied_param_edit_seq = Some(2);
+        let ack: ParamSetReply = parse_meta(&serde_json::to_vec(&ack).unwrap()).unwrap();
+        let state: StateGetReply = parse_meta(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(ack.param_edit_seq, Some(3));
+        assert_eq!(state.applied_param_edit_seq, Some(2));
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct LegacyAck {
+            chain_key: u64,
+            slot: u32,
+            plugin_id: u32,
+            value: f32,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct LegacyState {
+            chain_key: u64,
+            slot: u32,
+            child_gen: u64,
+        }
+        let old_ack: LegacyAck = parse_meta(&serde_json::to_vec(&ack).unwrap()).unwrap();
+        let old_state: LegacyState = parse_meta(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(
+            (
+                old_ack.chain_key,
+                old_ack.slot,
+                old_ack.plugin_id,
+                old_ack.value
+            ),
+            (7, 0, 11, 0.5)
+        );
+        assert_eq!(
+            (old_state.chain_key, old_state.slot, old_state.child_gen),
+            (7, 0, 9)
+        );
+    }
+
+    #[test]
     fn the_frames_that_carry_a_handle_keep_their_bytes() {
         let hex = |v: &[u8]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let hello = serde_json::to_vec(&Hello {
             child_id: "live".into(),
             fds: 1,
+            ..Hello::default()
         })
         .unwrap();
         let load = serde_json::to_vec(&ChainLoad {
@@ -4007,6 +4119,7 @@ mod tests {
                         ok: true,
                         reason: None,
                         bytes: None,
+                        ..StateGetReply::default()
                     });
                 }
                 kind::PARAM_LIST => {

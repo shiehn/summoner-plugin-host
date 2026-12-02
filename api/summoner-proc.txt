@@ -189,8 +189,10 @@ pub fn summoner_proc::Plugin::editor_source(&self) -> summoner_proc::EditorSourc
 pub fn summoner_proc::Plugin::edits(&self) -> u64 {provided}
 pub fn summoner_proc::Plugin::get_state(&self) -> alloc::vec::Vec<u8>
 pub fn summoner_proc::Plugin::get_state_chunks(&self) -> core::result::Result<summoner_proc::Chunks, summoner_proc::Error> {provided}
+pub fn summoner_proc::Plugin::get_state_chunks_with_edit_receipt(&self) -> core::result::Result<(summoner_proc::Chunks, core::option::Option<u64>), summoner_proc::Error> {provided}
 pub fn summoner_proc::Plugin::host_set(&self, plugin_id: u32, _value: f32) -> core::result::Result<f32, summoner_proc::Error> {provided}
 pub fn summoner_proc::Plugin::host_set_pending(&self) -> bool {provided}
+pub fn summoner_proc::Plugin::host_set_with_edit_receipt(&self, plugin_id: u32, value: f32) -> core::result::Result<(f32, core::option::Option<u64>), summoner_proc::Error> {provided}
 pub fn summoner_proc::Plugin::latency(&self) -> u32
 pub fn summoner_proc::Plugin::name(&self) -> &str
 pub fn summoner_proc::Plugin::notices(&self) -> alloc::vec::Vec<alloc::string::String> {provided}

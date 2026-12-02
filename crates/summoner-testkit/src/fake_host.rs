@@ -621,6 +621,26 @@ struct Plugin {
     /// (an invalid combination the host application must count, log and still report moved).
     applied_lie: bool,
     child_gen: AtomicU64,
+    /// *(protocol 4.2)* The slot instance's accepted parameter edits so far: each accepted `param.set` takes the next
+    /// nonzero sequence (`ParamSetReply.paramEditSeq`) when the connection negotiated receipts.
+    edit_seq: AtomicU64,
+    /// *(protocol 4.2)* `deliver-on-block="1"`: as a VST3 processor, an accepted edit reaches the state (and the
+    /// applied prefix `state.get` reports) only when the DSP takes it before a block; with no block (a stopped
+    /// transport) the state stays stale. `never-delivers="1"`: the applied prefix never moves (a processor that drops
+    /// edits). Without either, the state holds every edit at once.
+    deliver_on_block: bool,
+    never_delivers: bool,
+    /// `slow-set="<ms>"`: each accepted `param.set` is answered that much later (a late answer, past the host
+    /// application's wait).
+    slow_set_ms: u64,
+    /// `event-before-set-ack="1"`: each accepted `param.set` is preceded by an unrelated event on its chain (a
+    /// `latency.changed` at the chain's unchanged latency), as a lookahead parameter's restart would be.
+    event_before_set_ack: bool,
+    /// `refuse-after="<n>"`: the child accepts its first n `param.set`s (every slot, every chain) and refuses every
+    /// later one, as a plugin that stops taking edits would.
+    refuse_after: Option<u64>,
+    /// The accepted edits the state holds (`deliver-on-block` / `never-delivers` only; else `edit_seq`).
+    applied_seq: AtomicU64,
     editor_open: AtomicBool,
     /// `DRIFT`: the state moves by itself at every generations poll.
     drift: AtomicBool,
@@ -695,6 +715,10 @@ struct Shared {
     /// The protocol this incarnation's `hello` reply said (3.3 and later send
     /// `state.applied.childGeneration` and may answer `state.get` `tooLarge`).
     said: std::sync::atomic::AtomicU32,
+    /// *(protocol 4.2)* This connection's `hello` offered parameter-edit receipts and the reply accepted them.
+    receipts: AtomicBool,
+    /// `param.set`s accepted so far (`refuse-after`).
+    sets_accepted: AtomicU64,
     render_take_assigned: AtomicBool,
 }
 
@@ -1089,6 +1113,8 @@ pub fn main() {
         turns: opts.turns.as_deref().map(TurnLog::open),
         frames: opts.frames.as_deref().map(FrameLog::open),
         said: std::sync::atomic::AtomicU32::new(0),
+        receipts: AtomicBool::new(false),
+        sets_accepted: AtomicU64::new(0),
         render_take_assigned: AtomicBool::new(false),
     });
     // The orphan watch: the parent gone means exit (today's NOTE_EXIT; a 100 ms poll here).
@@ -1296,6 +1322,18 @@ fn reader_thread(
                         HelloScript::Protocol(p) => p,
                         _ => sh.opts.hello_protocol.unwrap_or(ABI_VERSION),
                     };
+                    // *(protocol 4.2)* The double accepts parameter-edit receipts when offered and it speaks the
+                    // current protocol (a scripted or `--hello-protocol` double is an older child: no receipts), and then
+                    // claims the 4.2 revision that carries them (the shared region is unchanged).
+                    let receipts = m.param_edit_receipts
+                        && sh.opts.hello_protocol.is_none()
+                        && !matches!(script, HelloScript::Protocol(_));
+                    let protocol = if receipts {
+                        protocol.max(codec::PARAM_EDIT_RECEIPTS_PROTOCOL)
+                    } else {
+                        protocol
+                    };
+                    sh.receipts.store(receipts, Ordering::SeqCst);
                     sh.said.store(protocol, Ordering::SeqCst);
                     // a 3.6 double wires its page in place and reports it, as the plugin-host child does.
                     let (wired_bytes, unwired_bytes) =
@@ -1334,6 +1372,7 @@ fn reader_thread(
                                 msg.unwired_bytes = unwired_bytes;
                                 msg.finalize_render = sh.opts.hello_protocol.is_none()
                                     && !matches!(script, HelloScript::Protocol(_));
+                                msg.param_edit_receipts = receipts;
                                 msg
                             },
                             &[],
@@ -1786,6 +1825,15 @@ fn load(sh: &Arc<Shared>, w: &Writer, key: u64, m: codec::ChainLoad, fd: OwnedFd
             controller_refuses: !quarantined && attr(x, "controller-refuses").is_some(),
             applied_lie: !quarantined && attr(x, "applied-lie").is_some(),
             child_gen: AtomicU64::new(1),
+            edit_seq: AtomicU64::new(0),
+            deliver_on_block: !quarantined && attr(x, "deliver-on-block").is_some(),
+            never_delivers: !quarantined && attr(x, "never-delivers").is_some(),
+            slow_set_ms: attr(x, "slow-set")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            event_before_set_ack: !quarantined && attr(x, "event-before-set-ack").is_some(),
+            refuse_after: attr(x, "refuse-after").and_then(|v| v.parse().ok()),
+            applied_seq: AtomicU64::new(0),
             editor_open: AtomicBool::new(false),
             drift: AtomicBool::new(false),
             drift_get: AtomicBool::new(false),
@@ -2329,6 +2377,16 @@ fn message_thread(ops: Receiver<Op>, w: Writer, sh: Arc<Shared>, own: Option<Arc
                                     msg.chain_key = m.chain_key;
                                     msg.slot = m.slot;
                                     msg.child_gen = p.child_gen.load(Ordering::SeqCst);
+                                    // *(protocol 4.2)* The double's state holds every accepted edit at once (its
+                                    // `param.set` writes the knob into the body), so these bytes carry them all.
+                                    if sh.receipts.load(Ordering::SeqCst) {
+                                        msg.applied_param_edit_seq =
+                                            Some(if p.deliver_on_block || p.never_delivers {
+                                                p.applied_seq.load(Ordering::SeqCst)
+                                            } else {
+                                                p.edit_seq.load(Ordering::SeqCst)
+                                            });
+                                    }
                                     msg
                                 },
                                 &blob,
@@ -2470,12 +2528,22 @@ fn message_thread(ops: Receiver<Op>, w: Writer, sh: Arc<Shared>, own: Option<Arc
                             .position(|x| x.plugin_id == m.plugin_id && x.settable)
                     });
                     match (p, at) {
-                        (Some(p), Some(i)) if m.value.is_finite() => {
+                        (Some(p), Some(i))
+                            if m.value.is_finite()
+                                && p.refuse_after.is_none_or(|n| {
+                                    sh.sets_accepted.fetch_add(1, Ordering::SeqCst) < n
+                                }) =>
+                        {
+                            if p.slow_set_ms > 0 {
+                                std::thread::sleep(Duration::from_millis(p.slow_set_ms));
+                            }
                             let v = m.value.clamp(0.0, 1.0);
                             let x = &p.params[i];
                             x.pending.store(v.to_bits(), Ordering::SeqCst);
                             x.dirty.store(true, Ordering::SeqCst);
-                            {
+                            // As a VST3 processor (`deliver-on-block`, `never-delivers`): the state moves only when
+                            // the DSP takes the edit before a block.
+                            if !p.deliver_on_block && !p.never_delivers {
                                 let mut body = p.state.lock().unwrap();
                                 if i == 0 {
                                     set_knob(&mut body, "gain", v);
@@ -2484,18 +2552,38 @@ fn message_thread(ops: Receiver<Op>, w: Writer, sh: Arc<Shared>, own: Option<Arc
                                 }
                             }
                             p.child_gen.fetch_add(1, Ordering::SeqCst);
-                            reply(
-                                &w,
-                                kind::PARAM_SET,
-                                id,
-                                &codec::ParamSetReply::new(
-                                    m.chain_key,
-                                    m.slot,
-                                    m.plugin_id,
-                                    fake_param_value(&p, i),
-                                ),
-                                &[],
+                            let mut ack = codec::ParamSetReply::new(
+                                m.chain_key,
+                                m.slot,
+                                m.plugin_id,
+                                fake_param_value(&p, i),
                             );
+                            if p.event_before_set_ack {
+                                let total: u32 = sh
+                                    .chains
+                                    .lock()
+                                    .unwrap()
+                                    .get(&m.chain_key)
+                                    .map(|c| {
+                                        c.plugins
+                                            .iter()
+                                            .map(|q| q.latency.load(Ordering::SeqCst))
+                                            .sum()
+                                    })
+                                    .unwrap_or(0);
+                                event(
+                                    &w,
+                                    kind::LATENCY_CHANGED,
+                                    &codec::LatencyChanged::new(m.chain_key, total),
+                                    &[],
+                                );
+                            }
+                            // *(protocol 4.2)* The accepted edit's sequence, when negotiated.
+                            if sh.receipts.load(Ordering::SeqCst) {
+                                ack.param_edit_seq =
+                                    Some(p.edit_seq.fetch_add(1, Ordering::SeqCst) + 1);
+                            }
+                            reply(&w, kind::PARAM_SET, id, &ack, &[]);
                         }
                         (p, _) => send(
                             &w,
@@ -2649,7 +2737,8 @@ fn framed_state(p: &Plugin) -> Vec<u8> {
     let body = p.state.lock().unwrap().clone();
     if p.bare_get.load(Ordering::SeqCst) {
         body
-    } else if p.controller_refuses {
+    } else if p.controller_refuses || p.deliver_on_block || p.never_delivers {
+        // A VST3's frame (the component chunk): what the 4.2 receipts' applied prefix is verified against.
         state_blob::encode(&state_blob::Blob::Vst3 {
             component: Some(&body),
             controller: None,
@@ -3094,6 +3183,19 @@ fn chain_thread(
                                 p.gain.store(v, Ordering::Relaxed);
                             } else {
                                 x.applied.store(v, Ordering::Relaxed);
+                            }
+                            // `deliver-on-block`: the processor took it, so the state holds it now (a test double: the
+                            // state's lock on the chain thread is acceptable here).
+                            if p.deliver_on_block {
+                                let seq = p.edit_seq.load(Ordering::SeqCst);
+                                let mut body = p.state.lock().unwrap();
+                                let f = f32::from_bits(v);
+                                if i == 0 {
+                                    set_knob(&mut body, "gain", f);
+                                } else {
+                                    set_knob(&mut body, &format!("p{}", x.plugin_id), f);
+                                }
+                                p.applied_seq.fetch_max(seq, Ordering::SeqCst);
                             }
                         }
                     }

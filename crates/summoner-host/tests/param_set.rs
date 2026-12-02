@@ -310,3 +310,269 @@ fn moved_gen(rig: &mut Rig) -> u64 {
     }
     moved
 }
+
+#[test]
+fn negotiated_receipt_covers_two_parameters_only_after_the_vst3_processor_runs() {
+    if lab_plugins::absent(
+        "negotiated_receipt_covers_two_parameters_only_after_the_vst3_processor_runs",
+    ) {
+        return;
+    }
+    let mut cfg = summoner::supervisor::Config::new(child_bin(), SR, state_hasher());
+    cfg.request_param_edit_receipts = true;
+    let (bridge, rx) = common::start(cfg);
+    let mut seen = Vec::new();
+    let xml = vst3_ref(
+        &lab_plugins::dir().join("vst3/summoner-lab-synth.vst3"),
+        &lab_cid(2, 0x50, 0),
+        "Summoner Lab Synth",
+    );
+    let mut chain = spec(&[&xml]);
+    chain.geometry = Geometry {
+        ch_in: 0,
+        ..Geometry::stereo(B as u32)
+    };
+    bridge
+        .send(Command::Load {
+            key: KEY,
+            spec: chain,
+            states: Vec::new(),
+        })
+        .unwrap();
+    let ready = wait_for(&rx, &mut seen, |event| {
+        matches!(
+            event,
+            Event::ChainReady { key: KEY, .. } | Event::ChainDown { key: KEY, .. }
+        )
+    });
+    let Event::ChainReady { link, slots, .. } = ready else {
+        panic!("the native chain did not become ready: {ready:?}");
+    };
+    assert!(slots[0].ok, "the lab Synth component loaded");
+
+    for (request_id, plugin_id, value) in [(1, 0, 0.5), (2, 1, 0.25), (3, 0, 0.75)] {
+        bridge
+            .send(Command::ParamSetCorrelated {
+                key: KEY,
+                slot: 0,
+                plugin_id,
+                value,
+                request_id,
+            })
+            .unwrap();
+        let reply = wait_for(
+            &rx,
+            &mut seen,
+            |event| matches!(event, Event::ParamSetCorrelated { request_id: got, .. } if *got == request_id),
+        );
+        assert!(
+            matches!(reply, Event::ParamSetCorrelated {
+            ok: true, param_edit_seq: Some(seq), value: got, ..
+        } if seq == request_id && got == value),
+            "{reply:?}"
+        );
+    }
+    let read = |token, seen: &mut Vec<Event>| {
+        bridge
+            .send(Command::save_burst(token, vec![(KEY, 0)]))
+            .unwrap();
+        let reply = wait_for(
+            &rx,
+            seen,
+            |event| matches!(event, Event::Burst { token: got, .. } if *got == token),
+        );
+        let Event::Burst { mut fresh, .. } = reply else {
+            unreachable!()
+        };
+        assert_eq!(fresh.len(), 1, "one matching state capture");
+        fresh.remove(0)
+    };
+    let stopped = read(1, &mut seen);
+    assert_eq!(
+        stopped.applied_param_edit_seq, None,
+        "acceptance did not run the processor"
+    );
+
+    let mut drive = Drive::new(noise(48_000), vec![Bridged::fx(&link)], B);
+    for _ in 0..4 {
+        drive.block();
+        let until = Instant::now() + Duration::from_secs(2);
+        let region = &link.region;
+        while region.ack().load(Ordering::Acquire) < region.seq().load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < until,
+                "the native processor acknowledged the block"
+            );
+            std::thread::yield_now();
+        }
+    }
+    let applied = read(2, &mut seen);
+    assert_eq!(
+        applied.applied_param_edit_seq,
+        Some(3),
+        "the snapshot covers the newest gain write and the second parameter"
+    );
+    let component_values = |blob: &[u8]| {
+        let Ok(summoner_proto::state_blob::Blob::Vst3 {
+            component: Some(bytes),
+            ..
+        }) = summoner_proto::state_blob::decode(blob)
+        else {
+            panic!("missing Synth component state");
+        };
+        assert_eq!(&bytes[..4], b"SASL");
+        let gain = f32::from_le_bytes(bytes[16..20].try_into().unwrap());
+        let release = f32::from_le_bytes(bytes[20..24].try_into().unwrap());
+        (gain, release)
+    };
+    assert_eq!(component_values(&stopped.blob), (1.0, 0.05));
+    assert_eq!(component_values(&applied.blob), (0.75, 0.25));
+}
+
+/// The lab Synth on a chain whose supervisor asks for receipts (its region parameters `param_ids`), with three accepted edits (gain 0.5, release 0.25, gain
+/// 0.75; sequences 1-3): the bridge, its events, the link.
+fn receipt_rig(
+    param_ids: &[u32],
+) -> (
+    summoner::supervisor::Bridge,
+    std::sync::mpsc::Receiver<Event>,
+    Arc<summoner_rt::rt::ChainLink>,
+    Vec<Event>,
+) {
+    let mut cfg = summoner::supervisor::Config::new(child_bin(), SR, state_hasher());
+    cfg.request_param_edit_receipts = true;
+    let (bridge, rx) = common::start(cfg);
+    let mut seen = Vec::new();
+    let xml = vst3_ref(
+        &lab_plugins::dir().join("vst3/summoner-lab-synth.vst3"),
+        &lab_cid(2, 0x50, 0),
+        "Summoner Lab Synth",
+    );
+    let mut chain = spec(&[&xml]);
+    chain.geometry = Geometry {
+        ch_in: 0,
+        ..Geometry::stereo(B as u32)
+    };
+    chain.param_ids = Arc::from(param_ids.to_vec());
+    bridge
+        .send(Command::Load {
+            key: KEY,
+            spec: chain,
+            states: Vec::new(),
+        })
+        .unwrap();
+    let ready = wait_for(&rx, &mut seen, |event| {
+        matches!(
+            event,
+            Event::ChainReady { key: KEY, .. } | Event::ChainDown { key: KEY, .. }
+        )
+    });
+    let Event::ChainReady { link, .. } = ready else {
+        panic!("the native chain did not become ready: {ready:?}");
+    };
+    for (request_id, plugin_id, value) in [(1, 0, 0.5), (2, 1, 0.25), (3, 0, 0.75)] {
+        bridge
+            .send(Command::ParamSetCorrelated {
+                key: KEY,
+                slot: 0,
+                plugin_id,
+                value,
+                request_id,
+            })
+            .unwrap();
+        let reply = wait_for(
+            &rx,
+            &mut seen,
+            |event| matches!(event, Event::ParamSetCorrelated { request_id: got, .. } if *got == request_id),
+        );
+        assert!(
+            matches!(reply, Event::ParamSetCorrelated { ok: true, .. }),
+            "{reply:?}"
+        );
+    }
+    (bridge, rx, link, seen)
+}
+
+/// The applied prefix a save burst's capture of the slot names.
+fn applied_now(
+    bridge: &summoner::supervisor::Bridge,
+    rx: &std::sync::mpsc::Receiver<Event>,
+    seen: &mut Vec<Event>,
+    token: u64,
+) -> Option<u64> {
+    bridge
+        .send(Command::save_burst(token, vec![(KEY, 0)]))
+        .unwrap();
+    let reply = wait_for(
+        rx,
+        seen,
+        |event| matches!(event, Event::Burst { token: got, .. } if *got == token),
+    );
+    let Event::Burst { mut fresh, .. } = reply else {
+        unreachable!()
+    };
+    fresh.remove(0).applied_param_edit_seq
+}
+
+/// `blocks` blocks through the chain (`params`: the region's values, none for none), each acknowledged.
+fn run_blocks(link: &Arc<summoner_rt::rt::ChainLink>, params: Vec<f64>, blocks: usize) {
+    let mut drive = Drive::new(
+        noise(48_000),
+        vec![Bridged {
+            params,
+            ..Bridged::fx(link)
+        }],
+        B,
+    );
+    for _ in 0..blocks {
+        drive.block();
+        let until = Instant::now() + Duration::from_secs(2);
+        let region = &link.region;
+        while region.ack().load(Ordering::Acquire) < region.seq().load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < until,
+                "the native processor acknowledged the block"
+            );
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// An explicit component state set after the processor delivered the edits
+/// voids their receipt (the component is now the state's, not the edits'): the next capture names no applied prefix.
+/// Mutation `mutant_set_chunk_keeps_receipts` (the state set leaves the receipts) still names 3.
+#[test]
+fn an_explicit_state_after_delivered_edits_voids_their_receipt() {
+    if lab_plugins::absent("an_explicit_state_after_delivered_edits_voids_their_receipt") {
+        return;
+    }
+    let (bridge, rx, link, mut seen) = receipt_rig(&[]);
+    run_blocks(&link, Vec::new(), 4);
+    assert_eq!(
+        applied_now(&bridge, &rx, &mut seen, 1),
+        Some(3),
+        "delivered"
+    );
+    let component = vec![0u8; 0];
+    bridge
+        .send(Command::SetState {
+            key: KEY,
+            state: vst3_state(0, 1, &component),
+        })
+        .unwrap();
+    wait_for(&rx, &mut seen, |event| {
+        matches!(
+            event,
+            Event::StateApplied {
+                key: KEY,
+                generation: 1,
+                ..
+            }
+        )
+    });
+    assert_eq!(
+        applied_now(&bridge, &rx, &mut seen, 2),
+        None,
+        "the state voids the receipt"
+    );
+}

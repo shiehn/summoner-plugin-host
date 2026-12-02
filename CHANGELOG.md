@@ -60,6 +60,16 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   `HandoverPending { slot }` and `HandoverIncomplete { slot, forced }`. A render set's latency handover is never
   forced: `handover::force_bound` answers `None` for one, and its take is abandoned only past
   `handover::TAKE_HORIZON_RENDER` (33 s).
+- Parameter-edit receipts (protocol 4.2, `codec::PARAM_EDIT_RECEIPTS_PROTOCOL`), negotiated at hello
+  (`Hello::param_edit_receipts`, `HelloReply::param_edit_receipts`, `HelloReply::confirms_param_edit_receipts`;
+  `supervisor::Config::request_param_edit_receipts`): an accepted `param.set` answers the edit's sequence
+  (`ParamSetReply::param_edit_seq`; correlated by request id through `supervisor::Command::ParamSetCorrelated` and
+  `Event::ParamSetCorrelated`), and a state read answers the accepted edit prefix those exact component bytes hold
+  (`StateGetReply::applied_param_edit_seq`). The VST3 host counts an edit delivered only when a processed block took
+  it, proves a prefix only when every edited parameter is delivered, and voids earlier proof when the component state
+  or the processor is replaced; a block's deliveries are voided only by a replacement during that block, not by an
+  edit of another parameter. `summoner_proc::Plugin::host_set_with_edit_receipt` and
+  `get_state_chunks_with_edit_receipt` carry them.
 
 ### Changed (breaking, on macOS)
 

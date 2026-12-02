@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use summoner_plugin::handover;
-use summoner_proc::{Chunks, EditorAttach, Notice, Plugin, SetOutcome, StateKind};
+use summoner_proc::{EditorAttach, Notice, Plugin, SetOutcome, StateKind};
 use summoner_proto::codec::{self, MAX_BLOB, kind};
 use summoner_proto::layout::Geometry;
 use summoner_proto::layout::*;
@@ -43,6 +43,8 @@ pub enum Op {
 pub struct Shared {
     pub opts: Opts,
     pub w: Writer,
+    /// The application offered 4.2 processor edit receipts on this connection.
+    pub param_edit_receipts: AtomicBool,
     page: Mutex<Option<Arc<ChildPage>>>,
     chains: Mutex<BTreeMap<u64, ChainArc>>,
     /// `state.set`s of the both-absent vst3 blob, the counted no-op (the host application counts them).
@@ -76,6 +78,7 @@ impl Shared {
         Shared {
             opts,
             w,
+            param_edit_receipts: AtomicBool::new(false),
             page: Mutex::new(None),
             chains: Mutex::new(BTreeMap::new()),
             empty_sets: AtomicU64::new(0),
@@ -1704,13 +1707,22 @@ impl std::fmt::Display for NotFramed {
 }
 
 fn framed(p: &dyn Plugin) -> Result<Vec<u8>, NotFramed> {
+    framed_state(p, false).map(|(blob, _)| blob)
+}
+
+fn framed_state(p: &dyn Plugin, receipts: bool) -> Result<(Vec<u8>, Option<u64>), NotFramed> {
     // The test double's BAREGET (the state.set refusal test): the bare body, which the host application must refuse.
     // Test builds only.
     #[cfg(feature = "test-hooks")]
     if p.test_hooks().is_some_and(|t| t.answers_bare()) {
-        return Ok(p.get_state());
+        return Ok((p.get_state(), None));
     }
-    let c: Chunks = p.get_state_chunks().map_err(|why| NotFramed {
+    let (c, applied) = if receipts {
+        p.get_state_chunks_with_edit_receipt()
+    } else {
+        p.get_state_chunks().map(|chunks| (chunks, None))
+    }
+    .map_err(|why| NotFramed {
         why: why.into(),
         too_large: None,
     })?;
@@ -1733,7 +1745,7 @@ fn framed(p: &dyn Plugin) -> Result<Vec<u8>, NotFramed> {
             });
         }
     };
-    out.map_err(|r| match r {
+    out.map(|blob| (blob, applied)).map_err(|r| match r {
         state_blob::Refusal::TooLarge(n) => NotFramed {
             why: "state larger than 64 MiB".to_string(),
             too_large: Some(n as u64),
@@ -1879,7 +1891,7 @@ fn get_state(sh: &Shared, id: u64, m: codec::StateGet) {
         );
     };
     sh.status(OP_GET_STATE, m.chain_key, m.slot, &s.name);
-    let blob = framed(p.as_ref());
+    let blob = framed_state(p.as_ref(), sh.param_edit_receipts.load(Ordering::Acquire));
     sh.clear_status();
     let child_gen = s.child_gen.load(Ordering::SeqCst);
     // The answer is a state blob; no state is the error reply. Protocol 3.3: a state over
@@ -1887,13 +1899,13 @@ fn get_state(sh: &Shared, id: u64, m: codec::StateGet) {
     // (the framed size) with no blob; nothing of it is sent.
     // The framed size over the cap: the state blob's own measure, or (a test build's bare body) the body's length.
     let over = match &blob {
-        Ok(b) if b.len() > MAX_BLOB => Some(b.len() as u64),
+        Ok((b, _)) if b.len() > MAX_BLOB => Some(b.len() as u64),
         Err(NotFramed {
             too_large: Some(n), ..
         }) => Some(*n),
         _ => None,
     };
-    let blob = match blob {
+    let (blob, applied) = match blob {
         _ if over.is_some() => {
             let bytes = over.unwrap_or_default();
             let r = codec::StateGetReply::new(
@@ -1941,6 +1953,7 @@ fn get_state(sh: &Shared, id: u64, m: codec::StateGet) {
         msg.chain_key = m.chain_key;
         msg.slot = m.slot;
         msg.child_gen = child_gen;
+        msg.applied_param_edit_seq = applied;
         msg
     };
     wire::answer_reply(
@@ -2068,14 +2081,20 @@ fn param_set(sh: &Shared, id: u64, m: codec::ParamSet) {
     let v = m.value.clamp(0.0, 1.0);
     // `--cfg mutant_param_gen_before_apply` (never in a normal build): no second move once the processor took
     // it; host/tests/param_set.rs's VST3 test fails.
-    match p.host_set(m.plugin_id, v) {
-        Ok(back) => {
+    let accepted = if sh.param_edit_receipts.load(Ordering::Acquire) {
+        p.host_set_with_edit_receipt(m.plugin_id, v)
+    } else {
+        p.host_set(m.plugin_id, v).map(|value| (value, None))
+    };
+    match accepted {
+        Ok((back, sequence)) => {
             s.deliberate_epoch.fetch_add(1, Ordering::SeqCst);
             s.child_gen.fetch_add(1, Ordering::SeqCst);
             if p.host_set_pending() && !cfg!(mutant_param_gen_before_apply) {
                 s.host_set_waiting.store(true, Ordering::SeqCst);
             }
-            let r = codec::ParamSetReply::new(m.chain_key, m.slot, m.plugin_id, back);
+            let mut r = codec::ParamSetReply::new(m.chain_key, m.slot, m.plugin_id, back);
+            r.param_edit_seq = sequence;
             wire::answer_reply(
                 &sh.w,
                 kind::PARAM_SET,

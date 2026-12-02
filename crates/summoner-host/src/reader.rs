@@ -121,7 +121,11 @@ pub fn reader_thread(
                     let r = {
                         let mut msg = codec::HelloReply::default();
                         msg.pid = std::process::id();
-                        msg.protocol = wire::PROTOCOL;
+                        msg.protocol = if m.param_edit_receipts {
+                            wire::PROTOCOL.max(codec::PARAM_EDIT_RECEIPTS_PROTOCOL)
+                        } else {
+                            wire::PROTOCOL
+                        };
                         msg.child_id = m.child_id;
                         msg.host = "native".to_string();
                         msg.formats = formats;
@@ -129,6 +133,9 @@ pub fn reader_thread(
                         msg.wired_bytes = wired_bytes;
                         msg.unwired_bytes = unwired_bytes;
                         msg.finalize_render = true;
+                        msg.param_edit_receipts = m.param_edit_receipts;
+                        sh.param_edit_receipts
+                            .store(msg.param_edit_receipts, Ordering::Release);
                         msg
                     };
                     wire::reply(&w, k, id, &r, &[]);

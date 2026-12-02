@@ -770,6 +770,7 @@ pub const summoner_proto::codec::MAX_META: usize = _
 pub const summoner_proto::codec::MAX_NOTICE_BYTES: usize = 64
 pub const summoner_proto::codec::MAX_SCAN_DESCRIPTIONS: usize = 16_384
 pub const summoner_proto::codec::MAX_SLOT_NOTICES: usize = 8
+pub const summoner_proto::codec::PARAM_EDIT_RECEIPTS_PROTOCOL: u32 = _
 pub const summoner_proto::codec::SCAN_DESCRIPTIONS_BLOB: u32 = 1
 pub const summoner_proto::codec::StateGetReply::TOO_LARGE: &'static str = "tooLarge"
 pub const summoner_proto::codec::form_b::MAX_DESCRIPTION_LINE: usize = MAX_META
@@ -1034,11 +1035,13 @@ pub field summoner_proto::codec::Header::kind: u16
 pub field summoner_proto::codec::Header::meta_len: u32
 pub field summoner_proto::codec::Hello::child_id: alloc::string::String
 pub field summoner_proto::codec::Hello::fds: u32
+pub field summoner_proto::codec::Hello::param_edit_receipts: bool
 pub field summoner_proto::codec::HelloReply::child_id: alloc::string::String
 pub field summoner_proto::codec::HelloReply::finalize_render: bool
 pub field summoner_proto::codec::HelloReply::formats: alloc::vec::Vec<alloc::string::String>
 pub field summoner_proto::codec::HelloReply::host: alloc::string::String
 pub field summoner_proto::codec::HelloReply::mach_slot0: bool
+pub field summoner_proto::codec::HelloReply::param_edit_receipts: bool
 pub field summoner_proto::codec::HelloReply::pid: u32
 pub field summoner_proto::codec::HelloReply::protocol: u32
 pub field summoner_proto::codec::HelloReply::unwired_bytes: u64
@@ -1074,6 +1077,7 @@ pub field summoner_proto::codec::ParamSet::plugin_id: u32
 pub field summoner_proto::codec::ParamSet::slot: u32
 pub field summoner_proto::codec::ParamSet::value: f32
 pub field summoner_proto::codec::ParamSetReply::chain_key: u64
+pub field summoner_proto::codec::ParamSetReply::param_edit_seq: core::option::Option<u64>
 pub field summoner_proto::codec::ParamSetReply::plugin_id: u32
 pub field summoner_proto::codec::ParamSetReply::slot: u32
 pub field summoner_proto::codec::ParamSetReply::value: f32
@@ -1161,6 +1165,7 @@ pub field summoner_proto::codec::StateApplied::slot: u32
 pub field summoner_proto::codec::StateGet::cached: bool
 pub field summoner_proto::codec::StateGet::chain_key: u64
 pub field summoner_proto::codec::StateGet::slot: u32
+pub field summoner_proto::codec::StateGetReply::applied_param_edit_seq: core::option::Option<u64>
 pub field summoner_proto::codec::StateGetReply::bytes: core::option::Option<u64>
 pub field summoner_proto::codec::StateGetReply::chain_key: u64
 pub field summoner_proto::codec::StateGetReply::child_gen: u64
@@ -1279,6 +1284,7 @@ pub fn summoner_proto::codec::Header::is_error(&self) -> bool
 pub fn summoner_proto::codec::Header::is_event(&self) -> bool
 pub fn summoner_proto::codec::Header::is_reply(&self) -> bool
 pub fn summoner_proto::codec::Hello::new(child_id: alloc::string::String, fds: u32) -> summoner_proto::codec::Hello
+pub fn summoner_proto::codec::HelloReply::confirms_param_edit_receipts(&self, requested: bool) -> bool
 pub fn summoner_proto::codec::LatencyChanged::new(chain_key: u64, latency: u32) -> summoner_proto::codec::LatencyChanged
 pub fn summoner_proto::codec::Log::new(level: alloc::string::String, message: alloc::string::String) -> summoner_proto::codec::Log
 pub fn summoner_proto::codec::LogSet::check(&self) -> core::result::Result<(u64, core::option::Option<core::time::Duration>), &'static str>
