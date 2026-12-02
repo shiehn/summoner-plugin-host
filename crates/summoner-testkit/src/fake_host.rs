@@ -630,6 +630,12 @@ struct Plugin {
     /// edits). Without either, the state holds every edit at once.
     deliver_on_block: bool,
     never_delivers: bool,
+    /// `live-unproven="1"`: a live chain's `state.get` carries no applied prefix (a delivery the child could not mark);
+    /// a render set's still does.
+    live_unproven: bool,
+    /// `deliveries="<n>"`: the delivering blocks left before the processor stops taking host sets (`u64::MAX`: no
+    /// limit).
+    deliveries_left: AtomicU64,
     /// `slow-set="<ms>"`: each accepted `param.set` is answered that much later (a late answer, past the host
     /// application's wait).
     slow_set_ms: u64,
@@ -1828,6 +1834,12 @@ fn load(sh: &Arc<Shared>, w: &Writer, key: u64, m: codec::ChainLoad, fd: OwnedFd
             edit_seq: AtomicU64::new(0),
             deliver_on_block: !quarantined && attr(x, "deliver-on-block").is_some(),
             never_delivers: !quarantined && attr(x, "never-delivers").is_some(),
+            live_unproven: !quarantined && attr(x, "live-unproven").is_some(),
+            deliveries_left: AtomicU64::new(
+                attr(x, "deliveries")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(u64::MAX),
+            ),
             slow_set_ms: attr(x, "slow-set")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
@@ -2292,6 +2304,17 @@ fn message_thread(ops: Receiver<Op>, w: Writer, sh: Arc<Shared>, own: Option<Arc
                                 (None, refused) => (!refused, None),
                             }
                         }
+                        // A VST3 frame's component chunk on a VST3-processor double (`deliver-on-block`,
+                        // `never-delivers`: its own `state.get` frame): the component's body applied, as a builtin
+                        // body is. The builtin double still refuses a VST3 frame.
+                        (Some(p), Some(state_blob::Blob::Vst3 { component, .. }))
+                            if p.deliver_on_block || p.never_delivers =>
+                        {
+                            (
+                                component.is_none_or(|c| set_state(&sh, &p, &m, c.to_vec())),
+                                None,
+                            )
+                        }
                         _ => (false, None),
                     };
                     if ok && plugin_of(&sh, m.chain_key, m.slot).is_some_and(|p| p.notice_on_state)
@@ -2379,7 +2402,14 @@ fn message_thread(ops: Receiver<Op>, w: Writer, sh: Arc<Shared>, own: Option<Arc
                                     msg.child_gen = p.child_gen.load(Ordering::SeqCst);
                                     // *(protocol 4.2)* The double's state holds every accepted edit at once (its
                                     // `param.set` writes the knob into the body), so these bytes carry them all.
-                                    if sh.receipts.load(Ordering::SeqCst) {
+                                    let unproven = p.live_unproven
+                                        && !sh
+                                            .chains
+                                            .lock()
+                                            .unwrap()
+                                            .get(&m.chain_key)
+                                            .is_some_and(|c| c.role == codec::Role::Render);
+                                    if sh.receipts.load(Ordering::SeqCst) && !unproven {
                                         msg.applied_param_edit_seq =
                                             Some(if p.deliver_on_block || p.never_delivers {
                                                 p.applied_seq.load(Ordering::SeqCst)
@@ -3176,8 +3206,16 @@ fn chain_thread(
                 let frames = (slot.u32(S_FRAMES).load(Ordering::Relaxed) as usize).min(mf);
                 // host sets (`param.set`), applied before the block, then the region's.
                 for p in plugins.iter() {
+                    // `deliveries=<n>`: past its n delivering blocks the processor takes no more host sets (they stay
+                    // queued, as a stopped processor's).
+                    let delivering = p.deliveries_left.load(Ordering::SeqCst);
+                    if delivering == 0 {
+                        continue;
+                    }
+                    let mut delivered = false;
                     for (i, x) in p.params.iter().enumerate() {
                         if x.dirty.swap(false, Ordering::AcqRel) {
+                            delivered = true;
                             let v = x.pending.load(Ordering::Relaxed);
                             if i == 0 {
                                 p.gain.store(v, Ordering::Relaxed);
@@ -3198,6 +3236,9 @@ fn chain_thread(
                                 p.applied_seq.fetch_max(seq, Ordering::SeqCst);
                             }
                         }
+                    }
+                    if delivered && delivering != u64::MAX {
+                        p.deliveries_left.store(delivering - 1, Ordering::SeqCst);
                     }
                 }
                 // Parameters.

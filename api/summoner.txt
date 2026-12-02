@@ -213,6 +213,12 @@ pub field summoner::supervisor::ChainSpec::param_ids: alloc::rcs::arc::Arc<[u32]
 pub field summoner::supervisor::ChainSpec::role: summoner_proto::codec::Role
 pub field summoner::supervisor::ChainSpec::slots: alloc::vec::Vec<core::option::Option<summoner_proto::plugin::PluginRef>>
 pub field summoner::supervisor::Command::AttachWorkgroup::port: runecraft_ipc::bridge::MachSend
+pub field summoner::supervisor::Command::CaptureRenderEdit::incarnation: u64
+pub field summoner::supervisor::Command::CaptureRenderEdit::key: u64
+pub field summoner::supervisor::Command::CaptureRenderEdit::latency: u32
+pub field summoner::supervisor::Command::CaptureRenderEdit::reply: std::sync::mpsc::SyncSender<core::option::Option<alloc::rcs::arc::Arc<[u8]>>>
+pub field summoner::supervisor::Command::CaptureRenderEdit::sequence: u64
+pub field summoner::supervisor::Command::CaptureRenderEdit::slot: u32
 pub field summoner::supervisor::Command::EditorClose::key: u64
 pub field summoner::supervisor::Command::EditorClose::slot: core::option::Option<u32>
 pub field summoner::supervisor::Command::EditorOpen::guard_reset: bool
@@ -552,6 +558,7 @@ pub variant summoner::supervisor::ChildState::Up
 pub variant summoner::supervisor::Command::AttachWorkgroup {}
 pub variant summoner::supervisor::Command::Barrier(std::sync::mpsc::SyncSender<()>)
 pub variant summoner::supervisor::Command::Boundary
+pub variant summoner::supervisor::Command::CaptureRenderEdit {}
 pub variant summoner::supervisor::Command::EditorClose {}
 pub variant summoner::supervisor::Command::EditorOpen {}
 pub variant summoner::supervisor::Command::FinalizeRender {}

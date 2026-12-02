@@ -70,6 +70,11 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   or the processor is replaced; a block's deliveries are voided only by a replacement during that block, not by an
   edit of another parameter. `summoner_proc::Plugin::host_set_with_edit_receipt` and
   `get_state_chunks_with_edit_receipt` carry them.
+- `supervisor::Command::VerifyRenderEdit` (whether a render set's component holds an edit sequence) and
+  `supervisor::Command::CaptureRenderEdit` (the same proof, answered with exactly the component bytes that proved it).
+- `summoner-testkit`'s fake host: VST3-processor doubles for receipts (`deliver-on-block`, `never-delivers`,
+  `live-unproven`, `deliveries=<n>`), edit-answer timing (`slow-set=<ms>`, `event-before-set-ack`, `refuse-after=<n>`)
+  and render finalization; a VST3-processor double takes its own VST3-framed state back on `state.set`.
 
 ### Changed (breaking, on macOS)
 

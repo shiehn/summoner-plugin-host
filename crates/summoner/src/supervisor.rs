@@ -170,6 +170,29 @@ fn param_set_reply(
     reply.value.is_finite().then_some(reply)
 }
 
+/// How a render edit's proof is answered: a verdict, or the proving bytes themselves.
+#[derive(Debug)]
+enum EditProof {
+    Verdict(SyncSender<bool>),
+    Bytes(SyncSender<Option<Arc<[u8]>>>),
+}
+
+impl EditProof {
+    /// `proven`: the edits are applied in exactly `bytes` (copied only for [`EditProof::Bytes`]).
+    /// `--cfg mutant_capture_unproven` (never in a normal build): a capture answers read bytes whatever their proof.
+    fn answer(self, proven: bool, bytes: &[u8]) {
+        let proven = proven || (cfg!(mutant_capture_unproven) && !bytes.is_empty());
+        match self {
+            EditProof::Verdict(r) => {
+                let _ = r.try_send(proven);
+            }
+            EditProof::Bytes(r) => {
+                let _ = r.try_send(proven.then(|| Arc::from(bytes)));
+            }
+        }
+    }
+}
+
 fn applied_edit_receipt(
     frame: &Frame,
     reply: &codec::StateGetReply,
@@ -199,6 +222,21 @@ fn applied_edit_receipt(
 #[cfg(test)]
 mod param_receipt_reply_tests {
     use super::*;
+
+    /// A capture's proof answers exactly the proving bytes, and nothing when unproven; a verdict answers the same
+    /// judgement as a bool.
+    #[test]
+    fn a_capture_answers_the_proving_bytes_only_when_proven() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        EditProof::Bytes(tx).answer(true, b"SASP-bytes");
+        assert_eq!(rx.recv().unwrap().as_deref(), Some(&b"SASP-bytes"[..]));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        EditProof::Bytes(tx).answer(false, b"SASP-bytes");
+        assert_eq!(rx.recv().unwrap(), None);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        EditProof::Verdict(tx).answer(true, &[]);
+        assert!(rx.recv().unwrap());
+    }
 
     fn response<T: serde::Serialize>(kind: u16, flags: u16, reply: &T, blob: &[u8]) -> Frame {
         let encoded = codec::encode_msg(kind, flags, 37, reply, blob);
@@ -885,6 +923,23 @@ pub enum Command {
         latency: u32,
         /// Whether the captured component bytes establish application.
         reply: SyncSender<bool>,
+    },
+    /// As [`Command::VerifyRenderEdit`] (the same guards and the same proof), answered with the exact framed state
+    /// bytes that proved the edits applied, or `None`: what a save writes for a slot whose live instance has not yet
+    /// taken its edits (a stopped transport).
+    CaptureRenderEdit {
+        /// The exact render chain.
+        key: u64,
+        /// The slot in chain order.
+        slot: u32,
+        /// The child that acknowledged the edit before rendering.
+        incarnation: u64,
+        /// The greatest acknowledged edit sequence for this slot and pass.
+        sequence: u64,
+        /// The chain latency the pass was compiled with.
+        latency: u32,
+        /// The proving bytes, or `None` when they do not establish application.
+        reply: SyncSender<Option<Arc<[u8]>>>,
     },
     /// One `param.list` page of a slot, `count` (≤ [`PARAM_PAGE`]) parameters from `offset`,
     /// answered by [`Event::ParamList`]. MainThread in the child (it waits behind a running plugin op).
@@ -2177,7 +2232,7 @@ enum Pending {
         incarnation: u64,
         sequence: u64,
         latency: u32,
-        reply: SyncSender<bool>,
+        reply: EditProof,
     },
     /// A chain-mate's read before an abandoned slot's chain is reloaded.
     ReloadRead {
@@ -3188,36 +3243,29 @@ impl Supervisor {
                 sequence,
                 latency,
                 reply,
-            } => {
-                let render = self.chains.get(&key).is_some_and(|chain| {
-                    chain.ready
-                        && !chain.down
-                        && chain.spec.role == codec::Role::Render
-                        && chain.latency == latency
-                });
-                if render
-                    && incarnation == self.incarnation
-                    && sequence != 0
-                    && self.param_edit_receipts()
-                {
-                    self.request(
-                        kind::STATE_GET,
-                        &codec::StateGet::new(key, slot, false),
-                        &[],
-                        Vec::new(),
-                        Pending::VerifyRenderEdit {
-                            key,
-                            slot,
-                            incarnation,
-                            sequence,
-                            latency,
-                            reply,
-                        },
-                    );
-                } else {
-                    let _ = reply.try_send(false);
-                }
-            }
+            } => self.verify_render_edit(
+                key,
+                slot,
+                incarnation,
+                sequence,
+                latency,
+                EditProof::Verdict(reply),
+            ),
+            Command::CaptureRenderEdit {
+                key,
+                slot,
+                incarnation,
+                sequence,
+                latency,
+                reply,
+            } => self.verify_render_edit(
+                key,
+                slot,
+                incarnation,
+                sequence,
+                latency,
+                EditProof::Bytes(reply),
+            ),
             Command::ParamList {
                 key,
                 slot,
@@ -3563,6 +3611,45 @@ impl Supervisor {
         }
     }
 
+    /// [`Command::VerifyRenderEdit`] and [`Command::CaptureRenderEdit`]: a `state.get` of a ready render chain at the
+    /// pass's latency, by the child that acknowledged the edits, with receipts negotiated; anything else is answered
+    /// at once as unproven.
+    fn verify_render_edit(
+        &mut self,
+        key: u64,
+        slot: u32,
+        incarnation: u64,
+        sequence: u64,
+        latency: u32,
+        reply: EditProof,
+    ) {
+        let render = self.chains.get(&key).is_some_and(|chain| {
+            chain.ready
+                && !chain.down
+                && chain.spec.role == codec::Role::Render
+                && chain.latency == latency
+        });
+        if render && incarnation == self.incarnation && sequence != 0 && self.param_edit_receipts()
+        {
+            self.request(
+                kind::STATE_GET,
+                &codec::StateGet::new(key, slot, false),
+                &[],
+                Vec::new(),
+                Pending::VerifyRenderEdit {
+                    key,
+                    slot,
+                    incarnation,
+                    sequence,
+                    latency,
+                    reply,
+                },
+            );
+        } else {
+            reply.answer(false, &[]);
+        }
+    }
+
     /// A burst read was answered (any answer): counted, and the burst goes on.
     fn burst_answered(&mut self, token: Option<u64>, key: u64, slot: u32) {
         if let (Some(t), Some(b)) = (token, &mut self.burst)
@@ -3707,7 +3794,7 @@ impl Supervisor {
                                 )
                             })
                             .is_some_and(|applied| applied >= sequence);
-                    let _ = reply.try_send(applied);
+                    reply.answer(applied, &f.blob);
                 }
                 Some(Pending::ReloadRead { key, slot }) => self.on_reload_read(&f, key, slot),
                 Some(Pending::ParamList {
