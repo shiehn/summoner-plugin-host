@@ -38,8 +38,25 @@ fn executable(bundle: &std::path::Path) -> io::Result<std::path::PathBuf> {
         .join(format!("{name}.so")))
 }
 
+/// The executable's first bytes, read only from a regular file: it is opened non-blocking (a FIFO in its place would
+/// otherwise block the open until the scan's deadline) and refused unless the opened file is a regular one. Mutation
+/// `mutant_elf_check_any_file`: any file is read (a FIFO blocks).
 fn check_file(path: &std::path::Path) -> io::Result<()> {
-    let mut file = std::fs::File::open(path)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(if cfg!(mutant_elf_check_any_file) {
+            0
+        } else {
+            libc::O_NONBLOCK
+        })
+        .open(path)?;
+    if !cfg!(mutant_elf_check_any_file) && !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the executable is not a regular file; nothing read",
+        ));
+    }
     let mut head = [0; 20];
     file.read_exact(&mut head)?;
     if !x86_64_shared_object(&head) {
@@ -54,6 +71,29 @@ fn check_file(path: &std::path::Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A FIFO in the executable's place is refused at once, not read (opening it for reading would block until a
+    /// writer came, past the scan's deadline). Mutation `mutant_elf_check_any_file` must fail this (it times out).
+    #[test]
+    fn a_fifo_in_the_executables_place_is_refused_without_blocking() {
+        let dir = std::env::temp_dir().join(format!("elf-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("plugin.so");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path in a fresh directory of our own; mkfifo only reads it.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(check_file(&path).map_err(|e| e.kind()));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the check blocked on the FIFO");
+        assert_eq!(got, Err(io::ErrorKind::InvalidInput));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn header(class: u8, data: u8, e_type: u16, e_machine: u16) -> [u8; 20] {
         let mut h = [0u8; 20];

@@ -169,9 +169,40 @@ fn steps_of(mark: usize, sp: usize) -> Vec<&'static str> {
         .collect()
 }
 
+/// Armings that left a thread below the handler's stack (tests read it).
+static ARM_SHORT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: this thread's next mappings are refused (as a refused mmap, mprotect or sigaltstack would be).
+    static REFUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// After an arming: a thread left below the handler's stack (`bytes` < `wanted`: the mapping or the switch was
+/// refused) is said once on stderr, at arm time (never in the handler), and counted. Best effort stays best effort;
+/// it is just no longer silent. Mutation `mutant_crash_arm_refusal_silent`: nothing is said or counted.
+fn note_short(bytes: usize, wanted: usize) {
+    if bytes >= wanted || cfg!(mutant_crash_arm_refusal_silent) {
+        return;
+    }
+    ARM_SHORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let line = format!(
+        "[summoner-sys] crash handler: this thread's alternate signal stack is {bytes} bytes, below the {wanted} the \
+         handler needs (the mapping or the switch was refused); a fault inside the handler on it may end the process \
+         without a log\n"
+    );
+    // SAFETY: the pointer and length name the live bytes of `line`; write(2) only reads them. A short or failed
+    // write loses the notice, nothing else.
+    let _ = unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len()) };
+}
+
 /// Maps a stack of [`alt_stack_bytes`] above a guard page and installs it as the calling thread's alternate stack.
 /// `None` when the mapping or the switch is refused (the thread keeps the stack it had).
 fn map_and_install() -> Option<Installed> {
+    #[cfg(test)]
+    if REFUSE.with(std::cell::Cell::get) {
+        return None;
+    }
     let page = page_bytes();
     let bytes = alt_stack_bytes(page);
     let len = bytes + page;
@@ -234,7 +265,9 @@ pub(super) fn ensure() -> usize {
         // installed now, so it takes the `Unmap` way). The slot was checked live above, on this same thread.
         let _ = INSTALLED.try_with(|slot| slot.replace(Some(installed)));
     }
-    current_bytes()
+    let bytes = current_bytes();
+    note_short(bytes, alt_stack_bytes(page_bytes()));
+    bytes
 }
 
 /// `arm`: the same stack for the arming thread, kept for the process's lifetime. No guard: a thread-local guard on
@@ -258,12 +291,33 @@ pub(super) fn ensure_for_process() -> usize {
             std::mem::forget(installed);
         }
     }
-    current_bytes()
+    let bytes = current_bytes();
+    note_short(bytes, alt_stack_bytes(page_bytes()));
+    bytes
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread whose arming is refused (the test seam refuses its mapping) keeps the stack it had, below the
+    /// handler's, and the arming says so: counted, and one line on stderr. Mutation `mutant_crash_arm_refusal_silent`
+    /// must fail this.
+    #[test]
+    fn a_refused_arming_is_said_and_counted() {
+        std::thread::spawn(|| {
+            REFUSE.with(|r| r.set(true));
+            let before = ARM_SHORT.load(std::sync::atomic::Ordering::Relaxed);
+            let bytes = ensure();
+            assert!(bytes < alt_stack_bytes(page_bytes()), "refused: {bytes}");
+            assert!(
+                ARM_SHORT.load(std::sync::atomic::Ordering::Relaxed) > before,
+                "the short arming was not counted"
+            );
+        })
+        .join()
+        .unwrap();
+    }
 
     /// After the handler is armed, the arming thread's alternate stack holds two of this CPU's signal frames and the
     /// handler (at least 64 KiB); arming again keeps it. `--cfg mutant_crash_std_alt_stack` (std's stack kept) must
