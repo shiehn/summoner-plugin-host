@@ -9,12 +9,18 @@ pub(super) struct Watch {
 
 impl Watch {
     pub(super) fn new(pid: u32) -> io::Result<Self> {
-        let pid = libc::pid_t::try_from(pid)
-            .ok()
-            .filter(|pid| *pid > 0)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "expected a positive PID")
-            })?;
+        // `--cfg mutant_linux_pid_unchecked` (never in a normal build) passes the PID through unchecked:
+        // tests/linux_platform.rs `invalid_pid_is_rejected_without_watching_another_process` must fail.
+        let pid = if cfg!(mutant_linux_pid_unchecked) {
+            pid as libc::pid_t
+        } else {
+            libc::pid_t::try_from(pid)
+                .ok()
+                .filter(|pid| *pid > 0)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "expected a positive PID")
+                })?
+        };
         // SAFETY: pidfd_open takes a valid PID and zero flags; a nonnegative return transfers an fd.
         let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) };
         if raw >= 0 {
@@ -23,10 +29,15 @@ impl Watch {
             return Ok(Self { pidfd: Some(pidfd) });
         }
         let why = io::Error::last_os_error();
-        if why.raw_os_error() == Some(libc::ESRCH) {
-            Ok(Self { pidfd: None })
-        } else {
-            Err(why)
+        match why.raw_os_error() {
+            // Already gone (exited and reaped): nothing to watch.
+            Some(libc::ESRCH) => Ok(Self { pidfd: None }),
+            // A kernel without pidfd_open (before Linux 5.3): typed, so a caller can tell it from a failure.
+            Some(libc::ENOSYS) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "pidfd_open unavailable",
+            )),
+            _ => Err(why),
         }
     }
 

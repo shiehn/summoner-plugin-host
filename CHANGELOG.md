@@ -19,7 +19,14 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   x86-64 ELF shared object; on macOS a typed `Unsupported`, since the probe checks Mach-O slices itself).
 - `summoner_sys::vst3::Error::Unsupported`, on every platform.
 - `summoner_sys::images::try_loaded`: the loaded images, or the error that kept them from being observed.
+- `summoner_sys::exit_watch::ExitWatch::new` on Linux: a kernel without `pidfd_open` is a typed `Unsupported` error
+  (was the raw OS error).
 - Linux CI tests the host program and `summoner-sys` (without lab plugins).
+- Linux lab plugins: `tools/build-plugins.sh` builds the testkit's VST3 gain and synth on x86-64 Linux, plus two
+  lifecycle fixtures (a bundle without the module entry points, and one whose `ModuleEntry` refuses). Linux CI builds
+  them and requires the bundle-loading tests that use them: a real VST3 loads through the dev gate, and both refusals
+  are typed with the module left mapped. Linux CI also covers a pidfd that sees an exit before the reap, the PID
+  check, the loader's image list, the QoS answer and the stderr crash record.
 - Windows (x86-64): `summoner-sys` builds and its tests pass natively. The crash log keeps its format through a
   vectored exception filter and a panic hook; process exits are watched through a process handle; the plugin gate
   takes drive paths (`C:\...`, `\` only; no verbatim, UNC, device or reserved names), treats junctions as links and

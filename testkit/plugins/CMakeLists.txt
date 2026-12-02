@@ -2,7 +2,12 @@
 # nice 15): the DSP cores and their tests, and the VST3 and AU v2 wrappers over the build-time SDK fetch
 # (VENDORED.md); no SDK's own CMake is run.
 cmake_minimum_required(VERSION 3.22)
-project(summoner_lab_plugins LANGUAGES C CXX OBJCXX)
+project(summoner_lab_plugins LANGUAGES C CXX)
+if(APPLE)
+  enable_language(OBJCXX)
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+  message(FATAL_ERROR "The lab fixtures support macOS and x86-64 Linux")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,6 +29,7 @@ add_library(summoner_lab_dsp STATIC dsp/src/dsp.cpp)
 target_include_directories(summoner_lab_dsp PUBLIC dsp/include)
 set_target_properties(summoner_lab_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+if(APPLE)
 # The file-access recorder the VST3 tests inject into the process under test.
 add_library(summoner_lab_fswatch SHARED fswatch/summoner_lab_fswatch.c)
 target_compile_options(summoner_lab_fswatch PRIVATE -Wno-unused-function)
@@ -44,10 +50,13 @@ target_link_options(summoner_lab_lookwatch PRIVATE -undefined dynamic_lookup)
 add_executable(summoner_au_probe auprobe/summoner_au_probe.c)
 target_compile_options(summoner_au_probe PRIVATE -Wno-four-char-constants -Wno-multichar)
 
+endif()
+
 enable_testing()
 add_executable(summoner_lab_dsp_tests dsp/tests/dsp_tests.cpp)
 target_link_libraries(summoner_lab_dsp_tests PRIVATE summoner_lab_dsp)
 add_test(NAME summoner_lab_dsp_tests COMMAND summoner_lab_dsp_tests)
+if(APPLE)
 # The fswatch recorder's self-test (v2): every interposed call, under the recorder, in the build tree's scratch dir.
 add_executable(summoner_lab_fswatch_selftest fswatch/selftest.c)
 add_test(NAME summoner_lab_fswatch_selftest COMMAND summoner_lab_fswatch_selftest ${CMAKE_BINARY_DIR})
@@ -59,11 +68,18 @@ add_test(NAME summoner_lab_malloccount_selftest COMMAND summoner_lab_malloccount
 set_tests_properties(summoner_lab_malloccount_selftest PROPERTIES
   ENVIRONMENT "DYLD_INSERT_LIBRARIES=$<TARGET_FILE:summoner_lab_malloccount>")
 
+endif()
+
 # --- VST3: the cores as VST3 bundles, from the pinned SDK's sources by path -----------------------------------------
 # SUMMONER_VST3_SDK_ROOT is tools/vst3-sdk.sh's verified include root (tools/build-plugins.sh passes it). The SDK files
 # compiled are exactly this list (VENDORED.md names it too); the SDK's own CMake is never run.
 if(DEFINED SUMMONER_VST3_SDK_ROOT)
   set(SDK ${SUMMONER_VST3_SDK_ROOT})
+  if(APPLE)
+    set(platform_sdk_source public.sdk/source/main/macmain.cpp)
+  else()
+    set(platform_sdk_source base/source/timer.cpp)
+  endif()
   set(SUMMONER_VST3_PLUGIN_SDK_FILES
     pluginterfaces/base/coreiids.cpp
     pluginterfaces/base/funknown.cpp
@@ -82,7 +98,7 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
     public.sdk/source/common/pluginview.cpp
     public.sdk/source/main/pluginfactory.cpp
     public.sdk/source/main/moduleinit.cpp
-    public.sdk/source/main/macmain.cpp
+    ${platform_sdk_source}
     public.sdk/source/vst/vstinitiids.cpp
     public.sdk/source/vst/vstaudioeffect.cpp
     public.sdk/source/vst/vstcomponent.cpp
@@ -98,6 +114,37 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
   # The SDK's sources are not ours: their warnings are theirs, not errors here.
   target_compile_options(summoner_vst3_plugin_sdk PRIVATE -w)
   set_target_properties(summoner_vst3_plugin_sdk PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    function(linux_bundle target)
+      set_target_properties(${target} PROPERTIES
+        PREFIX ""
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3/${target}.vst3/Contents/x86_64-linux)
+    endfunction()
+    foreach(kind gain synth)
+      if(kind STREQUAL gain)
+        set(kind_number 1)
+      else()
+        set(kind_number 2)
+      endif()
+      set(target summoner-lab-${kind})
+      add_library(${target} MODULE vst3/lab_vst3.cpp ${SDK}/public.sdk/source/main/linuxmain.cpp)
+      target_compile_definitions(${target} PRIVATE SUMMONER_LAB_KIND=${kind_number})
+      target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
+      target_compile_options(${target} PRIVATE -Wno-attributes -Wno-unknown-pragmas)
+      target_link_options(${target} PRIVATE -Wl,--no-undefined)
+      linux_bundle(${target})
+    endforeach()
+    foreach(refusal missing-entry entry-refused)
+      set(target summoner-lab-${refusal})
+      add_library(${target} MODULE vst3/linux_lifecycle.c)
+      if(refusal STREQUAL entry-refused)
+        target_compile_definitions(${target} PRIVATE REFUSE_ENTRY=1)
+      endif()
+      linux_bundle(${target})
+    endforeach()
+    return()
+  endif()
 
   foreach(kind gain synth hostile)
     if(kind STREQUAL gain)

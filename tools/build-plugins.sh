@@ -30,13 +30,23 @@ if [ "$fetch" = 1 ] && ! "$root/tools/vst3-sdk.sh" >/dev/null 2>&1; then
   "$root/tools/fetch-vst3-subs.sh" --superproject
 fi
 sdk=$("$root/tools/vst3-sdk.sh")
-# The AudioUnitSDK, verified against its pin (tools/au-sdk.sh refuses anything else); --fetch as above.
-if [ "$fetch" = 1 ] && [ ! -e "${SUMMONER_AU_SDK_CACHE:?set SUMMONER_AU_SDK_CACHE}/AudioUnitSDK-1.4.0" ]; then
-  "$root/tools/fetch-au-sdk.sh"
-fi
-ausdk=$("$root/tools/au-sdk.sh")
-nice -n 15 cmake -S "$root/testkit/plugins" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSUMMONER_VST3_SDK_ROOT="$sdk" \
-  -DSUMMONER_AU_SDK_ROOT="$ausdk" >/dev/null
+cmake_args=()
+case "$(uname -s)" in
+  Darwin)
+    # The AudioUnitSDK, verified by its own pin, is used by the macOS fixtures.
+    if [ "$fetch" = 1 ] && [ ! -e "${SUMMONER_AU_SDK_CACHE:?set SUMMONER_AU_SDK_CACHE}/AudioUnitSDK-1.4.0" ]; then
+      "$root/tools/fetch-au-sdk.sh"
+    fi
+    ausdk=$("$root/tools/au-sdk.sh")
+    cmake_args+=("-DSUMMONER_AU_SDK_ROOT=$ausdk")
+    ;;
+  Linux) ;;
+  *) echo "build-plugins: unsupported operating system" >&2; exit 2 ;;
+esac
+nice -n 15 cmake -S "$root/testkit/plugins" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DSUMMONER_VST3_SDK_ROOT="$sdk" "${cmake_args[@]}" >/dev/null
 nice -n 15 cmake --build "$build"
-rm -f "$build/fswatch-selftest.log"  # the recorder appends; each ctest run checks a fresh log
+if [ "$(uname -s)" = Darwin ]; then
+  rm -f "$build/fswatch-selftest.log"  # the recorder appends; each ctest run checks a fresh log
+fi
 (cd "$build" && nice -n 15 ctest --output-on-failure)
