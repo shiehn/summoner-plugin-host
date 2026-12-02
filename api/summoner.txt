@@ -185,6 +185,7 @@ pub const summoner::supervisor::BURST_WINDOW: usize = 2
 pub const summoner::supervisor::CHILD_FDS: usize = 3
 pub const summoner::supervisor::CHILD_LOG_DIR_FLAG: &str = "--log-dir"
 pub const summoner::supervisor::COMMAND_BOUND: usize = 1024
+pub const summoner::supervisor::EXIT_PAIR_MISMATCH: i32 = 6
 pub const summoner::supervisor::EXIT_USAGE: i32 = 2
 pub const summoner::supervisor::HELLO_DEADLINE: core::time::Duration = _
 pub const summoner::supervisor::IN_FLIGHT: usize = 64
@@ -582,6 +583,7 @@ pub variant summoner::supervisor::Command::Unpark {}
 pub variant summoner::supervisor::Command::VerifyRenderEdit {}
 pub variant summoner::supervisor::DownReason::Crash
 pub variant summoner::supervisor::DownReason::Incompatible {}
+pub variant summoner::supervisor::DownReason::PairMismatch
 pub variant summoner::supervisor::DownReason::Protocol
 pub variant summoner::supervisor::DownReason::Stall
 pub variant summoner::supervisor::DownReason::Usage

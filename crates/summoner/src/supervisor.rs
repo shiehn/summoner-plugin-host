@@ -139,6 +139,14 @@ const USAGE_EXIT_TERMINAL: bool = !cfg!(mutant_usage_exit_respawns);
 /// The child's usage exit (both children: an unknown flag, a missing value, a bad `--crash-log`, a bad `--step-ms`;
 /// always before any byte on fd 3, as in the plugin-host child).
 pub const EXIT_USAGE: i32 = 2;
+/// The child's exit for a mismatched pair: its `hello` carried more descriptors than the child takes (on unix a
+/// `hello` carries the child page alone). The plugin-host child's exit codes: 0 the host gone, [`EXIT_USAGE`] 2, 3
+/// the orphan watch, 4 a protocol error, 5 a frame without its descriptor, and this, 6.
+pub const EXIT_PAIR_MISMATCH: i32 = 6;
+/// A pair-mismatch exit before the verified `hello` is the pairing's fault: no blame, no respawn (the same pair
+/// would fail the same way). `--cfg mutant_pair_mismatch_respawns` (never in a normal build) treats it as an ordinary
+/// death (the backoff loop); the host application's pair-mismatch test fails.
+const PAIR_MISMATCH_TERMINAL: bool = !cfg!(mutant_pair_mismatch_respawns);
 
 /// The region header flags of a chain: a render set's are `FLAG_RENDER | FLAG_ACK_WAKE`, every
 /// other chain's 0. The child refuses a load whose flags disagree with its role (as the child does), so these two
@@ -1094,6 +1102,11 @@ pub enum DownReason {
     /// bad flag, a crash-log folder gone after launch). No plugin code ran: never attributed, and no respawn (the same
     /// argv would fail the same way): straight to the exhausted state until `plugin.restartHost` or a reopen.
     Usage,
+    /// The child exited [`EXIT_PAIR_MISMATCH`] before its `hello` was verified: its `hello` carried more descriptors
+    /// than it takes, so the host application and the child are a mismatched pair. No plugin code ran: never
+    /// attributed, and no respawn: straight to the exhausted state until `plugin.restartHost` or a reopen. On the wire
+    /// it reads `incompatible`, as a protocol mismatch does.
+    PairMismatch,
 }
 
 impl DownReason {
@@ -1107,6 +1120,7 @@ impl DownReason {
             DownReason::Protocol => "protocol",
             DownReason::Incompatible { .. } => "incompatible",
             DownReason::Usage => "usage",
+            DownReason::PairMismatch => "incompatible",
         }
     }
 }
@@ -2625,6 +2639,11 @@ impl Supervisor {
                             && st == runecraft_ipc::process::ChildExit::Exited(EXIT_USAGE)
                         {
                             self.usage_exit();
+                        } else if PAIR_MISMATCH_TERMINAL
+                            && !c.hello_ok
+                            && st == runecraft_ipc::process::ChildExit::Exited(EXIT_PAIR_MISMATCH)
+                        {
+                            self.pair_mismatch_exit();
                         } else {
                             self.death(DownReason::Crash);
                         }
@@ -4746,6 +4765,27 @@ impl Supervisor {
             spawn_args(&self.cfg),
         );
         self.death_as(DownReason::Usage, Blame::None, Respawn::Never);
+    }
+
+    /// The child exited [`EXIT_PAIR_MISMATCH`] before its verified `hello`: one loud error, no blame, no respawn
+    /// ([`DownReason::PairMismatch`]); counted with the incompatible children.
+    fn pair_mismatch_exit(&mut self) {
+        let Some(c) = &self.child else { return };
+        if c.dead {
+            return;
+        }
+        self.counters
+            .child_incompatible
+            .fetch_add(1, Ordering::Relaxed);
+        let stderr_tag = self.cfg.names.stderr;
+        runecraft_rt::safe_eprintln!(
+            "{stderr_tag}: ENGINE-SIDE ERROR: mismatched host/child pair: the plugin-host child (pid {}, incarnation {}) \
+             exited {EXIT_PAIR_MISMATCH} before its hello (it refused a hello with more descriptors than it takes). No \
+             plugin is blamed and it is not respawned: every chain stays silent until plugin.restartHost or a reopen.",
+            c.pid,
+            c.incarnation,
+        );
+        self.death_as(DownReason::PairMismatch, Blame::None, Respawn::Never);
     }
 
     fn poll_route_a(&mut self) {

@@ -11,6 +11,10 @@
 //! - `hc-chain-<key>`: one per chain ([`chain`]): the doorbell wait, the block, the ack;
 //! - `hc-orphan`: the orphan watch: the parent gone means exit 3 ([`watch_parent`]).
 //!
+//! Exit codes: 0 the host application gone (EOF on fd 3); 2 a usage error, before fd 3; 3 the orphan watch; 4 a
+//! protocol error; 5 a frame without its descriptor; 6 a mismatched pair (a `hello` with more than one descriptor);
+//! a fatal signal's own status otherwise.
+//!
 //! A fatal signal is logged by `summoner_sys::crash` (the crash log, with the plugin op in flight).
 //!
 //! Flags: `--scan` (the scan child, [`scan_mode`]: one bundle, no chains; with `--step-ms <n>`), `--parent-pid <pid>`

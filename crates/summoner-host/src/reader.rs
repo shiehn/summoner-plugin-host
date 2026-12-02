@@ -1,7 +1,8 @@
 //! The reader thread: frames in. Inline ops are answered here. Unpark completion waits for the worker. Every
 //! other op is receipt-acked here (before it runs) and posted to the message thread, which runs them in
 //! arrival order. A protocol error exits 4, as does a truncated control message (MSG_CTRUNC); a frame without its
-//! descriptor exits 5; EOF or a recv error (the host application is gone) exits 0.
+//! descriptor exits 5; a `hello` with more than one descriptor exits 6 ([`EXIT_PAIR_MISMATCH`]); EOF or a recv error
+//! (the host application is gone) exits 0. (Exit 2 is a usage error, before fd 3; exit 3 the orphan watch.)
 use crate::host::{Op, Posted, Shared};
 use crate::wire::{self, die, empty};
 use runecraft_ipc::bridge::{MachReceive, MachSend};
@@ -33,16 +34,24 @@ pub(crate) fn received(fd: OwnedFd) -> runecraft_ipc::channel::Transferable {
     )
 }
 
-fn take_fd(fds: &mut VecDeque<OwnedFd>, want: u32, what: &str) -> OwnedFd {
-    let want = want.max(1) as usize;
-    if fds.len() < want {
+/// The child's exit when a `hello` carries more than one descriptor: a unix pair hands over one mapping per frame
+/// and no hub object, so more means the host application and this child are a mismatched pair. Before any reply;
+/// the summoner supervisor's `EXIT_PAIR_MISMATCH` (the same value) makes it terminal (no respawn, no blame).
+pub(crate) const EXIT_PAIR_MISMATCH: i32 = 6;
+
+/// A frame's descriptors off the queue: the `fds` it names (0 reads as the legacy default, 1), the first kept and
+/// every other closed at once (none is left for the next frame). Returns the kept one and how many the frame
+/// carried; on unix a `hello` and a `chain.load` carry exactly one, and the callers refuse more.
+fn take_fds(fds: &mut VecDeque<OwnedFd>, want: u32, what: &str) -> (OwnedFd, u32) {
+    let n = want.max(1);
+    if fds.len() < n as usize {
         die(5, &format!("{what} without its descriptor"));
     }
     let fd = fds.pop_front().expect("checked");
-    for _ in 1..want {
+    for _ in 1..n {
         drop(fds.pop_front());
     }
-    fd
+    (fd, n)
 }
 
 pub fn reader_thread(
@@ -89,7 +98,18 @@ pub fn reader_thread(
                         }
                     }
                     let m: codec::Hello = meta(&f);
-                    let pfd = take_fd(&mut fds, m.fds, "hello");
+                    let (pfd, n) = take_fds(&mut fds, m.fds, "hello");
+                    // A mismatched pair: refused before any reply (the extra descriptors are closed already).
+                    // Mutation `mutant_hello_extra_fd_accepted`: the page is opened from the first, as before.
+                    if n > 1 && !cfg!(mutant_hello_extra_fd_accepted) {
+                        drop(pfd);
+                        die(
+                            EXIT_PAIR_MISMATCH,
+                            &format!(
+                                "hello carries {n} descriptors; a unix hello carries 1 (a mismatched host/child pair)"
+                            ),
+                        );
+                    }
                     // The page, and its hub doorbells' objects (none on unix: `take_fd` keeps the one descriptor).
                     let page = ChildPage::open(received(pfd), &mut Vec::new())
                         .unwrap_or_else(|e| die(5, &format!("the child page: {e}")));
@@ -159,9 +179,22 @@ pub fn reader_thread(
                     let given = f
                         .meta_as::<serde_json::Value>()
                         .is_ok_and(|v| v.get("instanceId").is_some());
-                    let fd = take_fd(&mut fds, m.fds, "chain.load");
+                    let (fd, n) = take_fds(&mut fds, m.fds, "chain.load");
                     wire::reply(&w, k, id, &empty(), &[]);
-                    post(Op::Load(m, fd, given));
+                    // A mismatched pair: this load fails (`chain.loaded {ok: false}`, reason `pairMismatch`), every
+                    // descriptor closed; the child and its other chains go on. Mutation
+                    // `mutant_load_extra_fd_accepted`: the region is mapped from the first, as before.
+                    if n > 1 && !cfg!(mutant_load_extra_fd_accepted) {
+                        drop(fd);
+                        post(Op::LoadRefused(
+                            m.chain_key,
+                            format!(
+                                "pairMismatch: chain.load carries {n} descriptors; a unix chain.load carries 1"
+                            ),
+                        ));
+                    } else {
+                        post(Op::Load(m, fd, given));
+                    }
                 }
                 kind::CHAIN_PARK | kind::CHAIN_UNPARK => {
                     wire::reply(&w, k, id, &empty(), &[]);

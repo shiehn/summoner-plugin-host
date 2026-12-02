@@ -42,6 +42,22 @@ impl Child {
 
     /// [`Child::up`] with more arguments and environment.
     fn up_with(name: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Child {
+        let (mut c, pfd) = Child::spawned_with(name, args, extra_env);
+        let hello = codec::Hello::new(name.into(), 1);
+        c.send_fd(kind::HELLO, 1, &hello, &pfd);
+        let f = c
+            .frame(|f| f.header.id == 1, Duration::from_secs(10))
+            .expect("hello's reply");
+        c.hello = f.meta_as().ok();
+        c
+    }
+
+    /// A spawned child before its `hello`, and the page's descriptor the `hello` would carry.
+    fn spawned_with(
+        name: &str,
+        args: &[&str],
+        extra_env: &[(&str, &str)],
+    ) -> (Child, runecraft_ipc::channel::Transferable) {
         let home = scratch(name);
         let (ours, theirs) = UnixStream::pair().unwrap();
         let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![
@@ -63,7 +79,7 @@ impl Child {
         ours.set_read_timeout(Some(Duration::from_millis(200)))
             .unwrap();
         let (page, pfd) = ChildPage::create().expect("the child page");
-        let mut c = Child {
+        let c = Child {
             pid,
             sock: ours,
             dec: codec::Decoder::new(Direction::ToHost),
@@ -72,13 +88,56 @@ impl Child {
             _page: page,
             hello: None,
         };
-        let hello = codec::Hello::new(name.into(), 1);
-        c.send_fd(kind::HELLO, 1, &hello, &pfd);
-        let f = c
-            .frame(|f| f.header.id == 1, Duration::from_secs(10))
-            .expect("hello's reply");
-        c.hello = f.meta_as().ok();
-        c
+        (c, pfd)
+    }
+
+    /// A frame sent with `n` descriptors (each `/dev/null`) on its first byte, by a Python process holding a dup of
+    /// our end as its stdin (the standard library's `sendmsg`; no unsafe code here, and no descriptor of ours).
+    fn send_with_null_fds(&self, frame: &[u8], n: usize) {
+        let dup = OwnedFd::from(self.sock.try_clone().unwrap());
+        let py = format!(
+            r#"
+import array, os, socket, sys
+s = socket.socket(fileno=0)
+frame = bytes.fromhex(sys.argv[1])
+fds = [os.open("/dev/null", os.O_RDONLY) for _ in range({n})]
+s.sendmsg([frame[:1]], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds).tobytes())])
+s.sendall(frame[1:])
+"#
+        );
+        let hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
+        let ok = std::process::Command::new("/usr/bin/python3")
+            .args(["-I", "-c", &py, &hex])
+            .stdin(std::process::Stdio::from(dup))
+            .env_clear()
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "the sender ran");
+    }
+
+    /// How many descriptors this child holds open (`/proc` on Linux, `lsof` elsewhere).
+    fn open_fds(&self) -> usize {
+        let proc_dir = PathBuf::from(format!("/proc/{}/fd", self.pid));
+        if proc_dir.is_dir() {
+            return std::fs::read_dir(proc_dir).unwrap().count();
+        }
+        let out = std::process::Command::new("/usr/sbin/lsof")
+            .args([
+                "-a",
+                "-p",
+                &self.pid.to_string(),
+                "-d",
+                "0-65535",
+                "-F",
+                "f",
+            ])
+            .output()
+            .expect("lsof");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.starts_with('f'))
+            .count()
     }
 
     /// A request with one descriptor (its first byte carries it, as the supervisor sends one).
@@ -280,6 +339,102 @@ fn eof_exits_0() {
     let c = Child::up("o4-eof");
     c.sock.shutdown(std::net::Shutdown::Both).unwrap();
     assert_eq!(c.exit(), runecraft_ipc::process::ChildExit::Exited(0));
+}
+
+/// A `hello` carrying two descriptors (a unix `hello` carries the child page alone): a mismatched pair. The child
+/// exits 6 (`EXIT_PAIR_MISMATCH`) before any reply, its page never opened. Mutation `mutant_hello_extra_fd_accepted`
+/// (the page opened from the first descriptor, here /dev/null) exits 5 instead.
+#[test]
+fn a_hello_with_two_descriptors_exits_6_before_any_reply() {
+    let (mut c, _pfd) = Child::spawned_with("o6-hello", &[], &[]);
+    let hello = codec::Hello::new("o6-hello".into(), 2);
+    c.send_with_null_fds(
+        &codec::encode_msg(kind::HELLO, codec::FF_FDS, 1, &hello, &[]),
+        2,
+    );
+    assert!(
+        c.frame(|f| f.header.id == 1, Duration::from_secs(2))
+            .is_none(),
+        "no reply to the refused hello"
+    );
+    assert_eq!(
+        c.exit(),
+        runecraft_ipc::process::ChildExit::Exited(6),
+        "a mismatched pair"
+    );
+}
+
+/// A `chain.load` carrying two descriptors (a unix `chain.load` carries its region alone): that load fails
+/// (`chain.loaded {ok: false}`, the diagnostic log's reason `pairMismatch`), both descriptors closed (the child holds
+/// no more descriptors after three such loads than before), and the child and its next load go on. Mutation
+/// `mutant_load_extra_fd_accepted` (the region mapped from the first, here /dev/null, which fails as a region error)
+/// fails the reason check.
+#[test]
+fn a_chain_load_with_two_descriptors_fails_alone_and_leaks_nothing() {
+    let dir = scratch("o6-load-log");
+    let d = dir.to_str().unwrap().to_string();
+    let mut c = Child::up_with(
+        "o6-load",
+        &["--log-dir", &d],
+        &[
+            ("SUMMONER_LOG", "host=info"),
+            ("SUMMONER_LOG_SALT", "00112233445566778899aabbccddeeff"),
+        ],
+    );
+    let before = c.open_fds();
+    for key in [41u64, 42, 43] {
+        let mut m = codec::ChainLoad::default();
+        m.chain_key = key;
+        m.rate = SR;
+        m.fds = 2;
+        let geo = Geometry::stereo(64);
+        m.max_frames = geo.max_frames;
+        m.ch_out = geo.ch_out;
+        c.send_with_null_fds(
+            &codec::encode_msg(kind::CHAIN_LOAD, codec::FF_FDS, 300 + key, &m, &[]),
+            2,
+        );
+        let f = c
+            .frame(
+                |f| f.header.kind == kind::CHAIN_LOADED && f.header.id == 0,
+                Duration::from_secs(10),
+            )
+            .expect("chain.loaded");
+        let r: codec::ChainLoaded = f.meta_as().unwrap();
+        assert_eq!((r.chain_key, r.ok), (key, false), "the refused load fails");
+    }
+    assert_eq!(
+        c.open_fds(),
+        before,
+        "every descriptor of the refused loads is closed"
+    );
+    assert!(c.load(44, Some), "the child and its next load go on");
+    // The reason, in the diagnostic log (the wire's chain.loaded carries none).
+    let until = Instant::now() + Duration::from_secs(5);
+    let reasons = loop {
+        let cur = std::fs::read_link(dir.join("current")).ok();
+        let text = cur
+            .and_then(|c| std::fs::read_to_string(dir.join(c)).ok())
+            .unwrap_or_default();
+        let r: Vec<String> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["msg"] == "chain.load" && v["fields"]["ok"] == false)
+            .filter_map(|v| v["fields"]["reason"].as_str().map(str::to_string))
+            .collect();
+        if r.len() >= 3 || Instant::now() > until {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    assert!(
+        reasons
+            .iter()
+            .all(|r| r.starts_with("pairMismatch: chain.load carries 2 descriptors")),
+        "{reasons:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `instanceId` present is checked, 0 included; absent, there is nothing to check.

@@ -24,6 +24,9 @@ use summoner_sys::editor::{Editor, Window};
 pub enum Op {
     /// The meta, the region, and whether the meta names an `instanceId` at all.
     Load(codec::ChainLoad, OwnedFd, bool),
+    /// A `chain.load` the reader refused (a mismatched pair): the key and the reason, answered `chain.loaded
+    /// {ok: false}` in arrival order.
+    LoadRefused(u64, String),
     Unload(u64),
     Prepare(u64),
     /// Protocol 3.8: a render set's processors released and made again.
@@ -658,6 +661,7 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
             .map(|c| crate::diag::CorrScope::enter(Some(c)));
         match op {
             Op::Load(m, fd, given) => load(&sh, m, fd, given),
+            Op::LoadRefused(key, why) => fail_load(&sh, key, &why),
             Op::Unload(key) => {
                 crate::diag::log(
                     crate::diag::Level::Info,
