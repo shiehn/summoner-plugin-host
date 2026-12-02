@@ -333,6 +333,29 @@ pub fn hostile_xml(variant: u32) -> String {
     )
 }
 
+/// `p` made absolute and canonical, in the form the child's folder check takes: on Windows without the `\\?\`
+/// verbatim prefix `canonicalize` adds (a verbatim path is refused there, by design); on unix `canonicalize` itself.
+pub fn canonical(p: &Path) -> PathBuf {
+    let c = p.canonicalize().unwrap();
+    #[cfg(windows)]
+    if let Some(s) = c.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && !s.starts_with(r"UNC\")
+    {
+        return PathBuf::from(s);
+    }
+    c
+}
+
+/// The diagnostic log's current file name in `dir`: the `current` link on unix; on Windows the pointer file
+/// `current.txt` that holds the name (links need a privilege there).
+pub fn current_log(dir: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(std::fs::read_to_string(dir.join("current.txt")).expect("a current pointer"))
+    } else {
+        std::fs::read_link(dir.join("current")).expect("a current link")
+    }
+}
+
 pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

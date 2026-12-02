@@ -4,6 +4,9 @@
 //! `--crash-log`, a bad `--step-ms`, in both modes): exit 2, and NOTHING is read from the socket. The control: a good
 //! argv on the same harness gets past the usage checks (it then waits for the host application's `hello`, and exits 0
 //! on the socket's EOF).
+// The host over a unix socket on fd 3 (socketpairs, descriptor passing, process groups): unix only. The
+// Windows host is driven through the supervisor (the other tests) and tests/windows_*.rs.
+#![cfg(unix)]
 mod common;
 
 use common::*;

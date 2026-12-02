@@ -221,7 +221,7 @@ pub fn empty() -> serde_json::Value {
 /// application is gone, or closed us); a control message the kernel truncated (MSG_CTRUNC: descriptors lost; the FFI
 /// crate's `InvalidData` with no OS error) is `die(4, "truncated descriptors")`.
 pub fn recv_or_exit(
-    sock: &transport::Rx,
+    sock: &mut transport::Rx,
     buf: &mut [u8],
     got: &mut Vec<transport::Object>,
 ) -> usize {
@@ -239,7 +239,7 @@ pub fn die(code: i32, why: &str) -> ! {
     summoner_sys::proc_exit::exit_now(code);
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Read;

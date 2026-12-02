@@ -116,7 +116,7 @@ fn send_scanned(
 /// and the reply, so a hung step is still the child's own exit 75 (`timeout {step}`), not the supervisor's kill.
 pub const DEFAULT_STEP_MS: u64 = 25_000;
 
-pub fn run(sock: transport::Rx, w: wire::Writer, step_ms: u64, repeat: usize) -> ! {
+pub fn run(mut sock: transport::Rx, w: wire::Writer, step_ms: u64, repeat: usize) -> ! {
     // the probe (this thread) at QoS utility, and what it actually got, on stderr (the supervisor keeps it).
     match (
         runecraft_rt::os::set_thread_qos_utility(),
@@ -136,7 +136,7 @@ pub fn run(sock: transport::Rx, w: wire::Writer, step_ms: u64, repeat: usize) ->
     let mut steps: Option<Arc<Mutex<(String, Instant)>>> = None;
     loop {
         let mut got = Vec::new();
-        let n = wire::recv_or_exit(&sock, &mut buf, &mut got);
+        let n = wire::recv_or_exit(&mut sock, &mut buf, &mut got);
         fds.extend(got);
         let mut frames: Vec<Frame> = Vec::new();
         if let Err(e) = dec.feed(&buf[..n], &mut |f| frames.push(f)) {
@@ -201,7 +201,7 @@ pub fn run(sock: transport::Rx, w: wire::Writer, step_ms: u64, repeat: usize) ->
                         // Nothing more can follow on this connection: wait for the host application's EOF, bounded by
                         // the host application's own send stall, then close and end as after a shutdown.
                         let bound = summoner_scan::scan::SEND_TIMEOUT;
-                        let eof = transport::wait_for_eof(&sock, bound);
+                        let eof = transport::wait_for_eof(&mut sock, bound);
                         eprintln!(
                             "[summoner-host] scan: {}; exiting 0",
                             if eof {

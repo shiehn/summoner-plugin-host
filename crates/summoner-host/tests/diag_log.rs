@@ -17,7 +17,7 @@ use summoner::supervisor::{Command, Config, Event};
 const SECRET: &str = "secret-plugin-name-xyz";
 
 fn lines(dir: &Path) -> Vec<serde_json::Value> {
-    let cur = std::fs::read_link(dir.join("current")).expect("a current link");
+    let cur = current_log(dir);
     std::fs::read_to_string(dir.join(cur))
         .unwrap()
         .lines()
@@ -31,7 +31,7 @@ fn run(name: &str, log_spec: Option<&str>, salt: Option<&str>, blocks: usize) ->
     use crate::common::drive::{Bridged, Drive};
     let home = scratch(&format!("{name}-home"));
     std::fs::create_dir_all(home.join("Library/Logs")).unwrap();
-    let dir = scratch(&format!("{name}-logs")).canonicalize().unwrap();
+    let dir = canonical(&scratch(&format!("{name}-logs")));
     let mut cfg = Config::new(child_bin(), SR, crate::common::state_hasher());
     for (k, v) in cfg.env.iter_mut() {
         if k == "HOME" || k == "CFFIXED_USER_HOME" {
@@ -174,8 +174,7 @@ fn with_a_level_spec_the_child_writes_its_records_hashed_with_rt_blocks_and_a_cl
         "{msgs:?}"
     );
     // the plugin's name never in plain text.
-    let text = std::fs::read_to_string(dir.join(std::fs::read_link(dir.join("current")).unwrap()))
-        .unwrap();
+    let text = std::fs::read_to_string(dir.join(current_log(&dir))).unwrap();
     assert!(!text.contains(SECRET), "a plain name in the log");
     // Every seq from 1, no gap.
     let seqs: Vec<u64> = ls.iter().map(|l| l["seq"].as_u64().unwrap()).collect();
@@ -204,7 +203,7 @@ fn a_crash_log_names_the_diagnostic_file() {
     let home = scratch("diag-crash-home");
     let logs = home.join("Library/Logs");
     std::fs::create_dir_all(&logs).unwrap();
-    let dir = scratch("diag-crash-logs").canonicalize().unwrap();
+    let dir = canonical(&scratch("diag-crash-logs"));
     let mut cfg = Config::new(child_bin(), SR, crate::common::state_hasher());
     for (k, v) in cfg.env.iter_mut() {
         if k == "HOME" || k == "CFFIXED_USER_HOME" {
@@ -212,6 +211,12 @@ fn a_crash_log_names_the_diagnostic_file() {
         }
     }
     cfg.args = vec!["--log-dir".into(), dir.clone().into()];
+    // Windows has no `$HOME/Library/Logs` default (a hand-started host writes to the temporary folder): the crash
+    // log folder is passed, as the supervisor passes it in every real run.
+    if cfg!(windows) {
+        cfg.args.push("--crash-log".into());
+        cfg.args.push(canonical(&logs).into());
+    }
     let (bridge, rx) = start(cfg);
     let pid = bridge.counters().child_pid();
     let mut seen = Vec::new();
@@ -235,7 +240,7 @@ fn a_crash_log_names_the_diagnostic_file() {
         .unwrap_or_else(|| panic!("{text}"));
     // The host application's token with the FILE NAME only: never the folder (it would put the account name into
     // bundles).
-    let name = std::fs::read_link(dir.join("current")).unwrap();
+    let name = current_log(&dir);
     assert_eq!(
         line.rsplit_once(" seq ").map(|(a, _)| a.to_string()),
         Some(format!("diag {}", name.display())),

@@ -393,6 +393,7 @@ dependencies = [
  "summoner-scan",
  "summoner-sys",
  "summoner-testproc",
+ "windows-sys",
 ]
 
 [[package]]

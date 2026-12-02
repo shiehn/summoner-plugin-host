@@ -30,7 +30,10 @@ fn a_build_without_dev_roots_refuses_every_plugin_root() {
         "the build without dev roots: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let child = target.join("release/summoner-host");
+    let child = target.join(format!(
+        "release/summoner-host{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     let run = Command::new(&child)
         .args([
             "--plugin-root",

@@ -2,6 +2,9 @@
 //! `tools/no-home-paths.sh` (which `tools/build-shipped.sh` runs on the shipped child and its editor dylib).
 //! The checker is proven on planted controls first; then a release child built here with the remapping passes it.
 //! Mutant: `--cfg mutant_home_paths_blind` runs the checker without its `# guard:home` lines; both tests turn red.
+// The shipped-build tools (tools/release-remap.sh, tools/no-home-paths.sh, run by tools/build-shipped.sh) are the
+// unix packaging; a Windows release package is a later step with its own check.
+#![cfg(unix)]
 #![forbid(unsafe_code)]
 use std::path::{Path, PathBuf};
 use std::process::Command;

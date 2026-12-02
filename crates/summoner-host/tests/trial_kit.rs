@@ -73,7 +73,7 @@ fn trial(child: &Path, out: &Path, i: usize, d: &ClassSlot, editors: bool) -> se
             "--counters".into(),
             counters.into(),
             "--crash-log".into(),
-            crash.canonicalize().unwrap().into(),
+            canonical(&crash).into(),
         ],
     );
     // The scan's own classification. Not "no inputs": a scan through a moduleinfo.json leaves a VST3's channel

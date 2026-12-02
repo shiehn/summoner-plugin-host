@@ -39,8 +39,19 @@ fn release_child() -> PathBuf {
         "the release build: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    target.join("release/summoner-host")
+    target.join(format!(
+        "release/summoner-host{}",
+        std::env::consts::EXE_SUFFIX
+    ))
 }
+
+/// The test double's mark in a binary: its symbols on unix; on Windows (symbols live in the PDB) its source path, which
+/// panic locations keep.
+const DOUBLE: &[u8] = if cfg!(windows) {
+    b"summoner-testproc"
+} else {
+    b"summoner_testproc"
+};
 
 #[test]
 fn a_release_child_has_no_bareget_and_no_test_double() {
@@ -50,7 +61,7 @@ fn a_release_child_has_no_bareget_and_no_test_double() {
         "the control: the test build has the knob"
     );
     assert!(
-        contains(&test_build, b"summoner_testproc"),
+        contains(&test_build, DOUBLE),
         "the control: the test build has the double"
     );
     let release = release_child();
@@ -59,7 +70,7 @@ fn a_release_child_has_no_bareget_and_no_test_double() {
         "BAREGET in the release child"
     );
     assert!(
-        !contains(&release, b"summoner_testproc"),
+        !contains(&release, DOUBLE),
         "the test double in the release child"
     );
     // The lab's death switch is lab code only; the release child never reads it.

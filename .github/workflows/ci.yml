@@ -112,3 +112,10 @@ jobs:
       - run: ls "$SUMMONER_VST3_SDK_CACHE"/.fetch-*-vst3sdk >/dev/null 2>&1 || tools/fetch-vst3-subs.sh --superproject
       - run: cargo clippy -p summoner-sys -p summoner-format-vst3 -p summoner-scan -p summoner-probe --all-targets --locked --features summoner-sys/vst3,summoner-sys/lab-deaths -- -D warnings
       - run: cargo test -p summoner-sys -p summoner-format-vst3 -p summoner-scan -p summoner-probe --locked --no-fail-fast --features summoner-sys/vst3,summoner-sys/lab-deaths -- --test-threads 2
+      # The host program on Windows: built and linted as released and with the test hooks, and its tests through the
+      # summoner supervisor (the named-pipe channel, the kill-on-close job), with the process-model tests
+      # (tests/windows_process_model.rs: no inherited handle, exact rights, the refusals, no leak, death with the
+      # parent). Tests that need the lab plugins report themselves skipped (none are built on Windows yet).
+      - run: cargo clippy -p summoner-host --all-targets --locked -- -D warnings
+      - run: cargo clippy -p summoner-host --all-targets --locked --features summoner-host/test-hooks,summoner-proc/test-hooks -- -D warnings
+      - run: cargo test -p summoner-host --locked --no-fail-fast --features summoner-host/test-hooks,summoner-proc/test-hooks -- --test-threads 2

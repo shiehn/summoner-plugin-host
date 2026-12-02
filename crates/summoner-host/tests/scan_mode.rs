@@ -3,6 +3,9 @@
 //! framing with summoner-proto's codec, every frame back checked with `codec::check_to_host`. The lab's own bundles
 //! only; the recorders injected (no plugin folder, no WindowServer lookup); SUMMONER_LAB_DEATH=kill except in the one
 //! real-signal breadcrumb case.
+// The host over a unix socket on fd 3 (socketpairs, descriptor passing, process groups): unix only. The
+// Windows host is driven through the supervisor (the other tests) and tests/windows_*.rs.
+#![cfg(unix)]
 #![forbid(unsafe_code)]
 
 mod common;

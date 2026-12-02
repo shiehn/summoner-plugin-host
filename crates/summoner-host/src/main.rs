@@ -338,10 +338,45 @@ pub(crate) fn arm_thread() {
 pub(crate) static ALT_STACK_LOG: std::sync::OnceLock<std::path::PathBuf> =
     std::sync::OnceLock::new();
 
+/// A folder the host application passes (`--crash-log`, `--log-dir`), checked as the host application checks it:
+/// absolute, canonical, existing, no link.
+#[cfg(unix)]
+use runecraft_ipc::process::unix::resolve_explicit_dir;
+#[cfg(windows)]
+use runecraft_ipc::process::windows::resolve_explicit_dir;
+
+/// The orphan rule on Windows: the supervisor spawns the host into a job that ends it when the job's last handle
+/// closes, and holds that handle, so the supervisor's death ends the host. A host outside such a job (started by
+/// hand, or by a supervisor that did not make one) could outlive its parent: it refuses to run, exit 3 (the orphan
+/// watch's exit) with its own line, before reading a byte. No parent pid is polled here (a pid can be reused).
+/// Mutation `mutant_job_unchecked` (never in a normal build): the check is skipped.
+#[cfg(windows)]
+fn watch_parent(_given: Option<u32>) {
+    if cfg!(mutant_job_unchecked) {
+        return;
+    }
+    match summoner_sys::job::in_kill_on_close_job() {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!(
+                "[summoner-host] not in a kill-on-close job: the host could outlive its parent (exit 3)"
+            );
+            summoner_sys::proc_exit::exit_now(3);
+        }
+        Err(e) => {
+            eprintln!(
+                "[summoner-host] not in a kill-on-close job: the check failed ({e}) (exit 3)"
+            );
+            summoner_sys::proc_exit::exit_now(3);
+        }
+    }
+}
+
 /// The orphan watch: exit 3 once the parent is gone. The parent is
 /// `--parent-pid` or else the spawning parent. A kernel watch sees exit before reaping, and reparenting also
 /// proves the original parent is gone. The 250 ms slice re-checks reparenting. If registration fails, the
 /// same slice polls for the parent PID.
+#[cfg(unix)]
 fn watch_parent(given: Option<u32>) {
     let parent = given.unwrap_or_else(runecraft_ipc::process::parent_pid);
     if parent <= 1 {
@@ -415,11 +450,19 @@ fn plugin_root(o: &Opts) {
 }
 
 /// The crash log's directory: `$HOME/Library/Logs` (the lab home in the lab), or `/tmp` without a HOME.
+#[cfg(unix)]
 fn crash_log_dir() -> std::path::PathBuf {
     match std::env::var_os("HOME").filter(|h| !h.is_empty()) {
         Some(h) => std::path::Path::new(&h).join("Library/Logs"),
         None => "/tmp".into(),
     }
+}
+
+/// The crash log's directory on Windows without `--crash-log`: this user's temporary folder (the supervisor passes
+/// `--crash-log` in every real run; this is the hand-started fallback, as `/tmp` is on unix without a HOME).
+#[cfg(windows)]
+fn crash_log_dir() -> std::path::PathBuf {
+    std::env::temp_dir()
 }
 
 /// The diagnostic log (off by default: every area at `warn`): `SUMMONER_LOG` (area=level,...), `SUMMONER_LOG_SALT` (the
@@ -428,7 +471,7 @@ fn crash_log_dir() -> std::path::PathBuf {
 fn diag_init(opts: &Opts) {
     // The folder resolved and held open (its descriptor goes to runecraft-log, which never walks a path again).
     let dir = opts.log_dir.as_ref().map(|d| {
-        runecraft_ipc::process::unix::resolve_explicit_dir(std::path::Path::new(d))
+        resolve_explicit_dir(std::path::Path::new(d))
             .unwrap_or_else(|e| usage(&format!("--log-dir: {e}")))
     });
     let env = &summoner_proto::log_vocab::HOST_VOCAB;
@@ -441,6 +484,27 @@ fn diag_init(opts: &Opts) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let flags = &args[1.min(args.len())..];
+    // Windows: a supervised child's first two arguments are its control pipe and its stderr pipe (the floor's
+    // spawn passes them, and nothing is inherited). Stderr goes to its pipe before anything writes to it, so every
+    // later line reaches the host application; the flags follow the two names.
+    #[cfg(windows)]
+    let flags = {
+        use runecraft_ipc::channel::windows::{redirect_stderr, take_child_stderr};
+        let pipe = |i: usize| args.get(i).is_some_and(|a| a.starts_with(r"\\.\pipe\"));
+        if let Some(name) = take_child_stderr()
+            && let Err(e) = redirect_stderr(&name)
+        {
+            // Before any plugin code; the line reaches whatever stderr there is.
+            eprintln!("summoner-host: the stderr pipe: {e}");
+            std::process::exit(2);
+        }
+        match (pipe(1), pipe(2)) {
+            (true, true) => &args[3..],
+            (true, false) => &args[2..],
+            _ => flags,
+        }
+    };
     if args.len() == 2 && args[1] == "--source-hash" {
         println!("{}", env!("SUMMONER_HOST_SOURCE_HASH"));
         return;
@@ -454,16 +518,14 @@ fn main() {
         }
         return;
     }
-    let opts = parse_args(&args[1..]);
+    let opts = parse_args(flags);
     match &opts.crash_log {
         // The host application's folder: refused at once (exit 2), never a fallback.
         Some(dir) => {
-            let dir =
-                match runecraft_ipc::process::unix::resolve_explicit_dir(std::path::Path::new(dir))
-                {
-                    Ok((_fd, dir)) => dir, // checked here; the handler opens by path (N1)
-                    Err(e) => usage(&format!("--crash-log: {e}")),
-                };
+            let dir = match resolve_explicit_dir(std::path::Path::new(dir)) {
+                Ok((_fd, dir)) => dir, // checked here; the handler opens by path (N1)
+                Err(e) => usage(&format!("--crash-log: {e}")),
+            };
             if let Err(e) = summoner_sys::crash::install(&dir) {
                 usage(&format!("--crash-log: {e}"));
             }

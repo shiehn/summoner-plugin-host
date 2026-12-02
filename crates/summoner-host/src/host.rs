@@ -7,7 +7,6 @@ use crate::slots;
 use crate::wire::{self, Writer, die, empty};
 use runecraft_ipc::bridge::{MachReceive, MachSend};
 use std::collections::BTreeMap;
-use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -22,8 +21,9 @@ use summoner_rt::region::{ChildPage, Region};
 use summoner_sys::editor::{Editor, Window};
 
 pub enum Op {
-    /// The meta, the region, and whether the meta names an `instanceId` at all.
-    Load(codec::ChainLoad, OwnedFd, bool),
+    /// The meta, the frame's objects (the region first, then on Windows its doorbells' and the waiter's events), and
+    /// whether the meta names an `instanceId` at all.
+    Load(codec::ChainLoad, Vec<crate::transport::Object>, bool),
     /// A `chain.load` the reader refused (a mismatched pair): the key and the reason, answered `chain.loaded
     /// {ok: false}` in arrival order.
     LoadRefused(u64, String),
@@ -660,7 +660,7 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
             .as_deref()
             .map(|c| crate::diag::CorrScope::enter(Some(c)));
         match op {
-            Op::Load(m, fd, given) => load(&sh, m, fd, given),
+            Op::Load(m, objs, given) => load(&sh, m, objs, given),
             Op::LoadRefused(key, why) => fail_load(&sh, key, &why),
             Op::Unload(key) => {
                 crate::diag::log(
@@ -1174,14 +1174,19 @@ fn render_mode(role: codec::Role, flags: u32) -> Result<bool, &'static str> {
     Ok(render)
 }
 
-fn load(sh: &Shared, m: codec::ChainLoad, fd: OwnedFd, instance_given: bool) {
+fn load(
+    sh: &Shared,
+    m: codec::ChainLoad,
+    objs: Vec<crate::transport::Object>,
+    instance_given: bool,
+) {
     let key = m.chain_key;
     // A `chain.load` on a key that is live is refused, the live chain untouched. Replacing it
     // in place would leave its editor windows (their views on the old plugin) and reset guards keyed to the slot:
     // a use-after-free on the next pump, and another plugin's snapshot restored into the new one. The host application
     // unloads before it reloads (its make-before-break uses a new key).
     if sh.chain(key).is_some() {
-        drop(fd);
+        drop(objs);
         return fail_load(sh, key, "chain.load on a live chain key (unload it first)");
     }
     let Some(page) = sh.page() else {
@@ -1199,9 +1204,14 @@ fn load(sh: &Shared, m: codec::ChainLoad, fd: OwnedFd, instance_given: bool) {
         return fail_load(sh, key, "chain.load names an invalid geometry");
     }
     // The region, then its doorbells' objects, then this chain's waiter event (on unix the frame carries the one
-    // descriptor and no waiter slot: no objects, slot 0, the shared hub word).
-    let mut bells = Vec::new();
-    let region = match Region::open(crate::reader::received(fd), &mut bells, geo, key) {
+    // descriptor and no waiter slot: no objects, slot 0, the shared hub word). The reader checked the count
+    // (`reader::LOAD_OBJECTS`) and, on Windows, that `fanSlot` is named.
+    let mut objs = objs.into_iter().map(crate::reader::received);
+    let Some(region_obj) = objs.next() else {
+        die(5, "chain.load without its descriptor");
+    };
+    let mut bells: Vec<_> = objs.collect();
+    let region = match Region::open(region_obj, &mut bells, geo, key) {
         Ok(r) => r,
         Err(e) => return fail_load(sh, key, &format!("region: {e}")),
     };

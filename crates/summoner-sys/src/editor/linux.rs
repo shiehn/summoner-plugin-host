@@ -1,4 +1,4 @@
-//! Headless editor boundary.
+//! Headless editor boundary: Linux, and Windows until its editor windows exist (every call answers `Unsupported`).
 use std::ffi::{c_int, c_void};
 
 /// An editor is not implemented on this platform.
@@ -18,7 +18,7 @@ pub enum Error {
     Unsupported,
 }
 
-/// The native editor loader does not have a library path on headless Linux.
+/// The native editor loader has no library path on this platform.
 pub fn dylib_path() -> Result<String, Error> {
     Err(Error::Unsupported)
 }

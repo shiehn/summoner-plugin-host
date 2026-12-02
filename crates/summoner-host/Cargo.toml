@@ -30,6 +30,10 @@ summoner-sys = { workspace = true, features = ["editor"] }
 summoner-format-au.workspace = true
 
 # The Windows build script's SHA-256 (build.rs's `sha256`), in place of a `#[path]` into another crate's source.
+# The Windows process-model tests read the child's handles from outside (tests/windows_process_model.rs).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Wdk_Foundation", "Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
 [target.'cfg(windows)'.build-dependencies]
 sha2 = "0.10"
 
@@ -68,6 +72,13 @@ name = "macos_release_hygiene"
 path = "tests/macos_release_hygiene.rs"
 required-features = ["test-hooks"]
 
+# The Windows process-model tests spawn a host outside a kill-on-close job through the lab-only helper
+# (`summoner_sys::job::spawn_in_a_job_without_kill_on_close`, feature `lab-deaths`, which the hooks turn on).
+[[test]]
+name = "windows_process_model"
+path = "tests/windows_process_model.rs"
+required-features = ["test-hooks"]
+
 [lints.rust]
 # Mutants: RUSTFLAGS="--cfg mutant_<name>" must turn their named test red.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mutant_unapplied_unlimited)","cfg(mutant_scan_wait_unbounded)","cfg(mutant_home_paths_blind)","cfg(mutant_probe_names_blind)","cfg(mutant_fresh_notices_omitted)","cfg(mutant_echo_spontaneous)", "cfg(mutant_corr_unchecked)", "cfg(mutant_log_set_unchecked)", "cfg(mutant_param_gen_before_apply)", "cfg(mutant_prepare_fresh_keeps_processor)", "cfg(mutant_io_rule)", "cfg(mutant_child_area_words_differ)", "cfg(mutant_diag_warns_any_refusal)", "cfg(mutant_chain_unarmed)", "cfg(mutant_bypass_tap_jumps)", "cfg(mutant_bypass_tap_reads_live)", "cfg(mutant_hello_extra_fd_accepted)", "cfg(mutant_load_extra_fd_accepted)", "cfg(mutant_stray_fds_kept)", "cfg(mutant_tap_restarts_mid_fade)", "cfg(mutant_finalize_ignores_restarts)", "cfg(mutant_unpark_at_poll)", "cfg(mutant_unpark_no_nudge)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mutant_fan_slot_optional)","cfg(mutant_job_unchecked)","cfg(mutant_unapplied_unlimited)","cfg(mutant_scan_wait_unbounded)","cfg(mutant_home_paths_blind)","cfg(mutant_probe_names_blind)","cfg(mutant_fresh_notices_omitted)","cfg(mutant_echo_spontaneous)", "cfg(mutant_corr_unchecked)", "cfg(mutant_log_set_unchecked)", "cfg(mutant_param_gen_before_apply)", "cfg(mutant_prepare_fresh_keeps_processor)", "cfg(mutant_io_rule)", "cfg(mutant_child_area_words_differ)", "cfg(mutant_diag_warns_any_refusal)", "cfg(mutant_chain_unarmed)", "cfg(mutant_bypass_tap_jumps)", "cfg(mutant_bypass_tap_reads_live)", "cfg(mutant_hello_extra_fd_accepted)", "cfg(mutant_load_extra_fd_accepted)", "cfg(mutant_stray_fds_kept)", "cfg(mutant_tap_restarts_mid_fade)", "cfg(mutant_finalize_ignores_restarts)", "cfg(mutant_unpark_at_poll)", "cfg(mutant_unpark_no_nudge)"] }

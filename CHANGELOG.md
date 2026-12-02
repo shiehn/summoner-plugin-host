@@ -35,6 +35,15 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
 - `summoner_sys::crash::Fatal`, `crash::record_fatal` and `crash::fatal_on_escape`, on every platform (on unix
   `record_fatal` writes nothing and `fatal_on_escape` only runs its closure).
 - `summoner_sys::job` (Windows only, deliberately): `in_kill_on_close_job`, the host program's orphan rule there.
+- Windows (x86-64): the host program builds and runs under the supervisor. Its control channel is the named pipe
+  the supervisor passes as its first argument (its stderr pipe the second; nothing is inherited); a `hello` carries
+  the child page and its hub set's object (2), a `chain.load` its region, the region's two doorbell events and the
+  chain's waiter event (4), and another count is a mismatched pair (`hello`: exit 6; `chain.load`: the load fails
+  `pairMismatch`); a `chain.load` without `fanSlot` fails `fan_slot_missing`. Outside a kill-on-close job the host
+  refuses to run (exit 3, "not in a kill-on-close job"). `summoner_sys::editor` exists on Windows and answers a
+  typed `Unsupported`, as on Linux; Audio Units answer `Unsupported`. Windows CI runs the host's tests, including
+  the process-model tests (no inherited handle, exact rights, the refusals leaking no handle, the host dying with its
+  parent). Loading a real plugin on Windows is not yet covered by CI (no lab plugins are built there yet).
 - Windows (x86-64): the VST3 shim builds, with a module loader that loads `<name>.vst3\Contents\x86_64-win\<name>.vst3`
   by its absolute path (`LoadLibraryExW`, then `GetPluginFactory`), refuses a single-file `.vst3` or a reparse point,
   and keeps a module mapped once opened (pinned, as `RTLD_NODELETE` does on Linux; a test opens and closes one);

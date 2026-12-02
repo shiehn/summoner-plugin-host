@@ -3,6 +3,9 @@
 //! every bad folder is refused with exit 2 and a `--crash-log:` message, before fd 3 and before any plugin code (a
 //! relative path, a missing folder, a symlink to a folder, a non-canonical `..` path, a file, a folder longer than the
 //! handler's 512 bytes). Without the flag, `$HOME/Library/Logs` as before (child.rs's crash test).
+// The host over a unix socket on fd 3 (socketpairs, descriptor passing, process groups): unix only. The
+// Windows host is driven through the supervisor (the other tests) and tests/windows_*.rs.
+#![cfg(unix)]
 mod common;
 
 use common::*;

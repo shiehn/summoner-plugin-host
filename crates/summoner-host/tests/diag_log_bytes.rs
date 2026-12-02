@@ -38,7 +38,7 @@ const NAME: &str = "golden-plugin-name";
 const SALT: &str = "000102030405060708090a0b0c0d0e0f";
 
 fn lines(dir: &Path) -> Vec<String> {
-    let cur = std::fs::read_link(dir.join("current")).expect("a current link");
+    let cur = current_log(dir);
     std::fs::read_to_string(dir.join(cur))
         .unwrap()
         .lines()
@@ -67,7 +67,7 @@ fn run(blocks: usize) -> PathBuf {
     use crate::common::drive::{Bridged, Drive};
     let home = scratch("diag-bytes-home");
     std::fs::create_dir_all(home.join("Library/Logs")).unwrap();
-    let dir = scratch("diag-bytes-logs").canonicalize().unwrap();
+    let dir = canonical(&scratch("diag-bytes-logs"));
     let mut cfg = Config::new(child_bin(), SR, crate::common::state_hasher());
     for (k, v) in cfg.env.iter_mut() {
         if k == "HOME" || k == "CFFIXED_USER_HOME" {

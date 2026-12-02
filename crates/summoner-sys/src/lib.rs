@@ -30,7 +30,11 @@ pub mod au;
 pub mod bundle;
 pub mod crash;
 
-#[cfg(any(target_os = "linux", all(target_os = "macos", feature = "editor")))]
+#[cfg(any(
+    target_os = "linux",
+    windows,
+    all(target_os = "macos", feature = "editor")
+))]
 pub mod editor;
 pub mod exit_watch;
 pub mod images;

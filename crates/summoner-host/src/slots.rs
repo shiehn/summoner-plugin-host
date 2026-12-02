@@ -11,6 +11,9 @@ mod au;
 #[cfg(target_os = "linux")]
 #[path = "slots/linux.rs"]
 mod au;
+#[cfg(windows)]
+#[path = "slots/windows.rs"]
+mod au;
 
 /// What making a slot gets: the chain's channel counts.
 #[derive(Clone, Copy, Debug)]

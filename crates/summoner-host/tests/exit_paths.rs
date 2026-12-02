@@ -12,6 +12,9 @@
 //! - (c) `shutdown` → exit 0.
 //!
 //! Every process a test starts is ended by its recorded pid (never by name).
+// The host over a unix socket on fd 3 (socketpairs, descriptor passing, process groups): unix only. The
+// Windows host is driven through the supervisor (the other tests) and tests/windows_*.rs.
+#![cfg(unix)]
 #![forbid(unsafe_code)]
 
 mod common;

@@ -19,7 +19,10 @@ pub use runecraft_log::{
 };
 use summoner_proto::log_vocab::{HOST_VOCAB, PINNED, code};
 
+#[cfg(windows)]
+use runecraft_ipc::dirfd::os::OwnedFd;
 use runecraft_log::{Area, Vocab};
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 

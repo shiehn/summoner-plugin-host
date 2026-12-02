@@ -1,14 +1,14 @@
 //! The reader thread: frames in. Inline ops are answered here. Unpark completion waits for the worker. Every
 //! other op is receipt-acked here (before it runs) and posted to the message thread, which runs them in
-//! arrival order. A protocol error exits 4, as does a truncated control message (MSG_CTRUNC); a frame without its
-//! descriptor exits 5; a `hello` with more than one descriptor exits 6 ([`EXIT_PAIR_MISMATCH`]); EOF or a recv error
-//! (the host application is gone) exits 0. (Exit 2 is a usage error, before fd 3; exit 3 the orphan watch.)
+//! arrival order. A protocol error exits 4, as does a truncated control message (MSG_CTRUNC) or a refused record;
+//! a frame without its descriptor exits 5; a `hello` with another number of objects than [`HELLO_OBJECTS`] exits 6
+//! ([`EXIT_PAIR_MISMATCH`]); EOF or a recv error (the host application is gone) exits 0. (Exit 2 is a usage error,
+//! before fd 3; exit 3 the orphan watch, or on Windows a host outside a kill-on-close job.)
 use crate::host::{Op, Posted, Shared};
+use crate::transport;
 use crate::wire::{self, die, empty};
 use runecraft_ipc::bridge::{MachReceive, MachSend};
 use std::collections::VecDeque;
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
@@ -27,35 +27,72 @@ fn meta<T: for<'de> serde::Deserialize<'de> + Default>(f: &Frame) -> T {
 
 /// The descriptors a frame carries come off the queue in order: `fds` of them (default 1); the first is kept.
 /// A descriptor received with a frame, as the object the region views map.
-pub(crate) fn received(fd: OwnedFd) -> runecraft_ipc::channel::Transferable {
+#[cfg(unix)]
+pub(crate) fn received(fd: transport::Object) -> runecraft_ipc::channel::Transferable {
     runecraft_ipc::channel::unix::TransferableExt::from_fd(
         fd,
         runecraft_ipc::channel::Access::ReadWrite,
     )
 }
 
+/// An object received with a frame: on Windows already the handle the parent duplicated in, with its kind and rights.
+#[cfg(windows)]
+pub(crate) fn received(o: transport::Object) -> runecraft_ipc::channel::Transferable {
+    o
+}
+
+/// The objects a `hello` carries: the child page; on Windows also its hub set's section (any one member's opens the
+/// whole set). Another number is a mismatched pair.
+#[cfg(unix)]
+pub(crate) const HELLO_OBJECTS: u32 = 1;
+/// The objects a `hello` carries: the child page; on Windows also its hub set's section (any one member's opens the
+/// whole set). Another number is a mismatched pair.
+#[cfg(windows)]
+pub(crate) const HELLO_OBJECTS: u32 = 2;
+/// The objects a `chain.load` carries: the region; on Windows also its two doorbells' events (seq, ack) and the
+/// chain's waiter event (its `fanSlot`). Another number is a mismatched pair.
+#[cfg(unix)]
+pub(crate) const LOAD_OBJECTS: u32 = 1;
+/// The objects a `chain.load` carries: the region; on Windows also its two doorbells' events (seq, ack) and the
+/// chain's waiter event (its `fanSlot`). Another number is a mismatched pair.
+#[cfg(windows)]
+pub(crate) const LOAD_OBJECTS: u32 = 4;
+/// This platform's name in a pair-mismatch reason.
+const OS_NAME: &str = if cfg!(windows) { "Windows" } else { "unix" };
+
 /// The child's exit when a `hello` carries more than one descriptor: a unix pair hands over one mapping per frame
 /// and no hub object, so more means the host application and this child are a mismatched pair. Before any reply;
 /// the summoner supervisor's `EXIT_PAIR_MISMATCH` (the same value) makes it terminal (no respawn, no blame).
 pub(crate) const EXIT_PAIR_MISMATCH: i32 = 6;
 
-/// A frame's descriptors off the queue: the `fds` it names (0 reads as the legacy default, 1), the first kept and
-/// every other closed at once (none is left for the next frame). Returns the kept one and how many the frame
-/// carried; on unix a `hello` and a `chain.load` carry exactly one, and the callers refuse more.
-fn take_fds(fds: &mut VecDeque<OwnedFd>, want: u32, what: &str) -> (OwnedFd, u32) {
+/// A frame's objects off the queue: the `fds` it names (0 reads as the legacy default, 1), all of them, in order
+/// (none is left for the next frame). The callers refuse a count other than their frame's ([`HELLO_OBJECTS`],
+/// [`LOAD_OBJECTS`]), closing them all.
+fn take_fds(
+    fds: &mut VecDeque<transport::Object>,
+    want: u32,
+    what: &str,
+) -> Vec<transport::Object> {
     let n = want.max(1);
     if fds.len() < n as usize {
         die(5, &format!("{what} without its descriptor"));
     }
-    let fd = fds.pop_front().expect("checked");
-    for _ in 1..n {
-        drop(fds.pop_front());
+    fds.drain(..n as usize).collect()
+}
+
+/// The exit for a child page `hello` could not open. On unix always 5 (the page itself). On Windows the hub set's
+/// object is taken by the floor, which refuses a missing or mistyped one (`InvalidData`): with the count already
+/// right, that is a mismatched pair (exit 6); any other failure stays 5.
+fn page_refusal_exit(e: &std::io::Error) -> i32 {
+    if cfg!(windows) && e.kind() == std::io::ErrorKind::InvalidData {
+        EXIT_PAIR_MISMATCH
+    } else {
+        5
     }
-    (fd, n)
 }
 
 pub fn reader_thread(
-    sock: UnixStream,
+    mut sock: transport::Rx,
     sh: Arc<Shared>,
     ops: Sender<Posted>,
     slot0: Option<MachSend>,
@@ -64,7 +101,7 @@ pub fn reader_thread(
     let w = sh.w.clone();
     let mut dec = codec::Decoder::new(Direction::ToChild);
     let mut buf = vec![0u8; 64 * 1024];
-    let mut fds: VecDeque<OwnedFd> = VecDeque::new();
+    let mut fds: VecDeque<transport::Object> = VecDeque::new();
     let mut slot0 = slot0;
     // The `corr` of the frame being read, given to every op it posts.
     let corr_now: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
@@ -77,7 +114,7 @@ pub fn reader_thread(
     };
     loop {
         let mut got = Vec::new();
-        let n = wire::recv_or_exit(&sock, &mut buf, &mut got);
+        let n = wire::recv_or_exit(&mut sock, &mut buf, &mut got);
         fds.extend(got);
         let mut frames: Vec<Frame> = Vec::new();
         if let Err(e) = dec.feed(&buf[..n], &mut |f| frames.push(f)) {
@@ -98,21 +135,27 @@ pub fn reader_thread(
                         }
                     }
                     let m: codec::Hello = meta(&f);
-                    let (pfd, n) = take_fds(&mut fds, m.fds, "hello");
-                    // A mismatched pair: refused before any reply (the extra descriptors are closed already).
+                    let objs = take_fds(&mut fds, m.fds, "hello");
+                    let n = objs.len();
+                    // A mismatched pair: refused before any reply, every object closed.
                     // Mutation `mutant_hello_extra_fd_accepted`: the page is opened from the first, as before.
-                    if n > 1 && !cfg!(mutant_hello_extra_fd_accepted) {
-                        drop(pfd);
+                    if n != HELLO_OBJECTS as usize && !cfg!(mutant_hello_extra_fd_accepted) {
+                        drop(objs);
                         die(
                             EXIT_PAIR_MISMATCH,
                             &format!(
-                                "hello carries {n} descriptors; a unix hello carries 1 (a mismatched host/child pair)"
+                                "hello carries {n} descriptors; a {OS_NAME} hello carries {HELLO_OBJECTS} (a mismatched host/child pair)"
                             ),
                         );
                     }
-                    // The page, and its hub doorbells' objects (none on unix: `take_fd` keeps the one descriptor).
-                    let page = ChildPage::open(received(pfd), &mut Vec::new())
-                        .unwrap_or_else(|e| die(5, &format!("the child page: {e}")));
+                    // The page, then its hub set's objects (none on unix).
+                    let mut objs = objs.into_iter().map(received);
+                    let pfd = objs.next().expect("take_fds takes at least one");
+                    let mut bells: Vec<_> = objs.collect();
+                    let page = ChildPage::open(pfd, &mut bells).unwrap_or_else(|e| {
+                        die(page_refusal_exit(&e), &format!("the child page: {e}"))
+                    });
+                    drop(bells);
                     // The child page wired in place at hello, counted.
                     if let Err(e) = page.wire() {
                         eprintln!(
@@ -179,21 +222,33 @@ pub fn reader_thread(
                     let given = f
                         .meta_as::<serde_json::Value>()
                         .is_ok_and(|v| v.get("instanceId").is_some());
-                    let (fd, n) = take_fds(&mut fds, m.fds, "chain.load");
+                    let objs = take_fds(&mut fds, m.fds, "chain.load");
+                    let n = objs.len();
                     wire::reply(&w, k, id, &empty(), &[]);
                     // A mismatched pair: this load fails (`chain.loaded {ok: false}`, reason `pairMismatch`), every
-                    // descriptor closed; the child and its other chains go on. Mutation
+                    // object closed; the child and its other chains go on. Mutation
                     // `mutant_load_extra_fd_accepted`: the region is mapped from the first, as before.
-                    if n > 1 && !cfg!(mutant_load_extra_fd_accepted) {
-                        drop(fd);
+                    if n != LOAD_OBJECTS as usize && !cfg!(mutant_load_extra_fd_accepted) {
+                        drop(objs);
                         post(Op::LoadRefused(
                             m.chain_key,
                             format!(
-                                "pairMismatch: chain.load carries {n} descriptors; a unix chain.load carries 1"
+                                "pairMismatch: chain.load carries {n} descriptors; a {OS_NAME} chain.load carries {LOAD_OBJECTS}"
                             ),
                         ));
+                    } else if cfg!(windows)
+                        && m.fan_slot.is_none()
+                        && !cfg!(mutant_fan_slot_optional)
+                    {
+                        // Windows: the chain's waiter event rides with the load, at the slot `fanSlot` names; a load
+                        // without one cannot wait on its hubs. Mutation `mutant_fan_slot_optional`: slot 0 is taken.
+                        drop(objs);
+                        post(Op::LoadRefused(
+                            m.chain_key,
+                            "fan_slot_missing: a Windows chain.load names its waiter slot (fanSlot)".into(),
+                        ));
                     } else {
-                        post(Op::Load(m, fd, given));
+                        post(Op::Load(m, objs, given));
                     }
                 }
                 kind::CHAIN_PARK | kind::CHAIN_UNPARK => {

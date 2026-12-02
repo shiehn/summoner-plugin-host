@@ -23,8 +23,8 @@ pub(crate) fn write(tx: &mut Tx, frame: &[u8]) -> io::Result<()> {
     tx.write_all(frame)
 }
 
-pub(crate) fn receive(rx: &Rx, buf: &mut [u8], got: &mut Vec<Object>) -> Receive {
-    match runecraft_ipc::uds::recv_with_fds(rx, buf, got) {
+pub(crate) fn receive(rx: &mut Rx, buf: &mut [u8], got: &mut Vec<Object>) -> Receive {
+    match runecraft_ipc::uds::recv_with_fds(&*rx, buf, got) {
         Ok(0) => Receive::PeerClosed,
         Ok(n) => Receive::Data(n),
         Err(e) if e.kind() == io::ErrorKind::InvalidData && e.raw_os_error().is_none() => {
@@ -39,7 +39,7 @@ pub(crate) fn receive(rx: &Rx, buf: &mut [u8], got: &mut Vec<Object>) -> Receive
 /// what arrives until the host application closes, for at most `bound`, then ends as after a shutdown. The bound is the
 /// host application's own send stall, `summoner_scan::scan::SEND_TIMEOUT` (2 s, the scan supervisor's socket write
 /// timeout): the host application's constant, never a copy. True when the host application's EOF was seen within it.
-pub(crate) fn wait_for_eof(sock: &Rx, bound: Duration) -> bool {
+pub(crate) fn wait_for_eof(sock: &mut Rx, bound: Duration) -> bool {
     use std::io::Read;
     let until = Instant::now() + bound;
     let mut buf = [0u8; 4096];
