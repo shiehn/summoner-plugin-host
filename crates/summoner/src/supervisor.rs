@@ -2348,6 +2348,7 @@ struct Chain {
     ready: bool,
     awaiting_states: usize,
     parked: bool,
+    pending_parks: usize,
     down: bool,
     latency: u32,
     wedge: Wedge,
@@ -2885,6 +2886,10 @@ impl Supervisor {
         let now = self.now();
         let ch = self.chains.get_mut(&key).expect("present");
         ch.region = Some(region);
+        // A newly loaded worker starts on its group hub. Receipts from the prior
+        // region cannot settle this incarnation's park state.
+        ch.parked = false;
+        ch.pending_parks = 0;
         ch.loaded = false;
         self.publish_wired();
         let ch = self.chains.get_mut(&key).expect("present");
@@ -3126,6 +3131,7 @@ impl Supervisor {
                         ready: false,
                         awaiting_states: 0,
                         parked: false,
+                        pending_parks: 0,
                         down: false,
                         latency: 0,
                         wedge: Wedge::default(),
@@ -3200,8 +3206,12 @@ impl Supervisor {
                 }
             }
             Command::Park { key } => {
+                let verified = self.verified();
                 if let Some(ch) = self.chains.get_mut(&key) {
                     ch.parked = true;
+                    if verified && ch.ready {
+                        ch.pending_parks += 1;
+                    }
                 }
                 self.request(
                     kind::CHAIN_PARK,
@@ -4073,12 +4083,20 @@ impl Supervisor {
             }
             kind::CHAIN_PARKED => {
                 if let Ok(m) = f.meta_as::<codec::ChainRef>() {
+                    if let Some(ch) = self.chains.get_mut(&m.chain_key) {
+                        ch.pending_parks = ch.pending_parks.saturating_sub(1);
+                    }
                     self.emit(Event::Parked { key: m.chain_key });
                 }
             }
             kind::CHAIN_UNPARKED => {
                 if let Ok(m) = f.meta_as::<codec::ChainUnpark>() {
-                    if let Some(ch) = self.chains.get_mut(&m.chain_key) {
+                    // Parked drains any older success already queued on the
+                    // connection. While a later Park is pending, that older
+                    // event must not change accounting or watchdog routing.
+                    if let Some(ch) = self.chains.get_mut(&m.chain_key)
+                        && ch.pending_parks == 0
+                    {
                         ch.parked = false;
                     }
                     self.emit(Event::Unparked {
