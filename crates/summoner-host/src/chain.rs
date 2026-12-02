@@ -208,6 +208,8 @@ struct PendingUnpark {
     routing: u64,
     group: u32,
     corr: Option<String>,
+    /// When the reader requested it (the message thread's fast re-check gives up after `UNPARK_FAST_FOR`).
+    requested: std::time::Instant,
 }
 
 pub struct Chain {
@@ -483,9 +485,24 @@ impl Chain {
             routing,
             group,
             corr: corr.map(str::to_owned),
+            requested: std::time::Instant::now(),
         });
         self.routing.store(routing, Ordering::Release);
         old_group as usize
+    }
+
+    /// Whether an unpark waits for its completion (the message thread's `chain.unparked`).
+    pub(crate) fn unpark_pending(&self) -> bool {
+        self.pending_unpark.lock().unwrap().is_some()
+    }
+
+    /// When the pending unpark (if any) was requested.
+    pub(crate) fn unpark_requested(&self) -> Option<std::time::Instant> {
+        self.pending_unpark
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.requested)
     }
 
     pub(crate) fn cancel_unpark(&self) {

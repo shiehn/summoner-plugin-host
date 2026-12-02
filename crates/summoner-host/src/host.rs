@@ -38,6 +38,9 @@ pub enum Op {
     ParamSet(u64, codec::ParamSet),
     SlotEnabled(u64, codec::SlotEnabled),
     Shutdown(u64),
+    /// An unpark was requested (the reader's nudge): the message thread completes pending unparks at once, and
+    /// then at [`UNPARK_POLL`] while one is pending, instead of at its next [`POLL`].
+    UnparkPending,
 }
 
 pub struct Shared {
@@ -165,6 +168,24 @@ fn slot_of(sh: &Shared, key: u64, slot: u32) -> Option<(ChainArc, usize)> {
 
 /// How often the message thread looks at what plugins raised on their own ([`summoner_proc::Plugin::poll`]).
 const POLL: Duration = Duration::from_millis(50);
+/// How often the message thread checks a pending unpark's completion (the worker applies the hub switch at its next
+/// wake; the message thread sends `chain.unparked` once it has): a scene switch admits its chains this soon after
+/// the worker switched, not at the next [`POLL`]. Only the unpark completions run at this cadence; the plugins' poll
+/// keeps [`POLL`].
+const UNPARK_POLL: Duration = Duration::from_millis(1);
+/// How long a pending unpark keeps the message thread at [`UNPARK_POLL`]: a worker that has not switched by then is
+/// held (inside a plugin, or wedged), so the thread falls back to [`POLL`] rather than spin; the completion is still
+/// sent at the next poll after it switches.
+const UNPARK_FAST_FOR: Duration = Duration::from_millis(250);
+
+/// Every pending unpark whose worker has applied it answered `chain.unparked`; whether one still waits.
+fn complete_unparks(sh: &Shared) -> bool {
+    let chains = sh.all_chains();
+    for c in &chains {
+        c.complete_unpark(&sh.w);
+    }
+    chains.iter().any(|c| c.unpark_pending())
+}
 
 /// The least time between two `slot.restart_unapplied` records of one slot (a plugin that keeps announcing latency
 /// changes it never makes is recorded once, then once a minute with a count).
@@ -177,6 +198,11 @@ fn poll_plugins(sh: &Shared) -> bool {
     let mut watching = false;
     // One Turn per main-loop turn; at most one take of the turn may block.
     let mut turn = handover::Turn::new();
+    // The unparks first, before any slot's poll or take (a blocking take can last up to TAKE_GIVE_UP): a scene
+    // switch's receipts never wait behind another chain's handover. While one still waits, no take of this turn
+    // blocks either (each is one try_take, re-attempted at the next plugin poll), so the next check is never held
+    // back.
+    let unparking = complete_unparks(sh);
     for c in sh.all_chains() {
         c.complete_unpark(&sh.w);
         // Every slot is polled (each takes its own notices), then the chain's latency is checked once.
@@ -226,7 +252,7 @@ fn poll_plugins(sh: &Shared) -> bool {
                 // A notice a later slot raises: nothing this host acts on.
                 _ => {}
             }
-            any |= reactivation(sh, &c, k, &mut turn);
+            any |= reactivation(sh, &c, k, &mut turn, unparking);
         }
         if any {
             check_latency(sh, &c);
@@ -246,7 +272,13 @@ fn poll_plugins(sh: &Shared) -> bool {
 ///
 /// The chain thread never waits on any of it; the slot passes its bypass signal through while its processor is out.
 /// Returns whether a cycle ran (the latency may have moved).
-fn reactivation(sh: &Shared, c: &Chain, k: usize, turn: &mut handover::Turn) -> bool {
+fn reactivation(
+    sh: &Shared,
+    c: &Chain,
+    k: usize,
+    turn: &mut handover::Turn,
+    unparking: bool,
+) -> bool {
     let s = &c.slots[k];
     let Some(cells) = c.cells.lock().unwrap().clone() else {
         return false; // not prepared: nothing to re-activate
@@ -277,7 +309,7 @@ fn reactivation(sh: &Shared, c: &Chain, k: usize, turn: &mut handover::Turn) -> 
             announced: Instant::now(),
             forced: false,
         };
-        if turn.may_wait() {
+        if turn.may_wait() && !unparking {
             sh.status(OP_PREPARE, c.key, k as u32, &s.name);
             let r = cell.take_blocking(
                 force.unwrap_or(Duration::MAX),
@@ -500,7 +532,20 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
     // A slot watches an announced latency change ([`Notice::Awaiting`]): the plugins are polled at the watch's pace.
     let mut watching = false;
     loop {
-        let wait = if ui.windows.is_empty() { POLL } else { UI_TICK };
+        // The fast re-check while an unpark younger than UNPARK_FAST_FOR waits (an older one: the plugins' cadence).
+        let unparking = sh
+            .all_chains()
+            .iter()
+            .filter_map(|c| c.unpark_requested())
+            .any(|t| t.elapsed() < UNPARK_FAST_FOR)
+            && !cfg!(mutant_unpark_at_poll);
+        let wait = if unparking {
+            UNPARK_POLL
+        } else if ui.windows.is_empty() {
+            POLL
+        } else {
+            UI_TICK
+        };
         let wait = if watching {
             wait.min(summoner_proc::RESTART_WATCH_POLL)
         } else {
@@ -587,6 +632,9 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
             run_guards(&sh, &mut ui);
         }
         let Some(Posted { corr: req_corr, op }) = next else {
+            if unparking {
+                complete_unparks(&sh);
+            }
             let every = if ui.windows.is_empty() { POLL } else { UI_POLL };
             let every = if watching {
                 every.min(summoner_proc::RESTART_WATCH_POLL)
@@ -670,6 +718,11 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
             Op::Shutdown(id) => {
                 close_windows(&sh, &mut ui, None);
                 shutdown(&sh, id)
+            }
+            Op::UnparkPending => {
+                // Only the completions: the plugins' poll keeps its cadence.
+                complete_unparks(&sh);
+                continue;
             }
         }
         watching = poll_plugins(&sh);

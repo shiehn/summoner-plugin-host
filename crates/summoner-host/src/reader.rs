@@ -166,7 +166,12 @@ pub fn reader_thread(
                 kind::CHAIN_PARK | kind::CHAIN_UNPARK => {
                     wire::reply(&w, k, id, &empty(), &[]);
                     let m: codec::ChainUnpark = meta(&f);
-                    park(&sh, m, k == kind::CHAIN_PARK, corr_now.borrow().as_deref());
+                    let unpark = k == kind::CHAIN_UNPARK;
+                    park(&sh, m, !unpark, corr_now.borrow().as_deref());
+                    // Wake the message thread: it sends chain.unparked once the worker has switched.
+                    if unpark && !cfg!(mutant_unpark_no_nudge) {
+                        post(Op::UnparkPending);
+                    }
                 }
                 kind::CHAIN_PREPARE_FRESH => {
                     wire::reply(&w, k, id, &empty(), &[]);

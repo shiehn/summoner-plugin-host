@@ -989,6 +989,71 @@ mod worker_unpark {
         }
     }
 
+    /// The message thread answers `chain.unparked` within a few milliseconds of the worker's switch, not at its next
+    /// plugin poll (50 ms): the reader's nudge wakes it, and it re-checks every millisecond while an unpark waits.
+    /// Median of 20 park/unpark rounds below 15 ms. Mutation `mutant_unpark_no_nudge` (the completion waits for the
+    /// next poll: a median near 55 ms) fails it.
+    #[test]
+    fn unparked_follows_the_switch_within_milliseconds() {
+        if lab_plugins::absent("unparked_follows_the_switch_within_milliseconds") {
+            return;
+        }
+        let mut child = Child::up_with("unpark-latency", &[], &[]);
+        let _target = prepare_gain(&mut child, TARGET);
+        let mut took = Vec::new();
+        for round in 0..20u64 {
+            park(&mut child, 1000 + 2 * round);
+            child.frame(is_parked, WAIT).expect("Parked");
+            let t = std::time::Instant::now();
+            unpark(&mut child, 1001 + 2 * round);
+            child.frame(is_unparked, WAIT).expect("Unparked");
+            took.push(t.elapsed());
+        }
+        took.sort();
+        let median = took[took.len() / 2];
+        assert!(
+            median < Duration::from_millis(15),
+            "median {median:?} of {took:?}"
+        );
+    }
+
+    /// A worker that switches late (held by the unpark gate, then released, with no request in between to wake the
+    /// message thread): the message thread's re-check every millisecond while the unpark waits answers within a few
+    /// milliseconds of the release, not at its next poll. Median of 20 rounds below 15 ms. Mutation
+    /// `mutant_unpark_at_poll` (no fast re-check: a median near 25 ms) fails it.
+    #[test]
+    fn a_late_switch_is_answered_within_milliseconds() {
+        if lab_plugins::absent("a_late_switch_is_answered_within_milliseconds") {
+            return;
+        }
+        let mut child = Child::up_with("unpark-late", &[], &[("SUMMONER_TEST_UNPARK_GATE", "1")]);
+        let gate = child.home.clone();
+        let _target = prepare_gain(&mut child, TARGET);
+        let hold = gate.join(format!("{TARGET}.hold"));
+        let entered = gate.join(format!("{TARGET}.entered"));
+        let mut took = Vec::new();
+        let mut prior: Option<String> = None;
+        for round in 0..20u64 {
+            park(&mut child, 2000 + 2 * round);
+            child.frame(is_parked, WAIT).expect("Parked");
+            std::fs::write(&hold, "hold").unwrap();
+            unpark(&mut child, 2001 + 2 * round);
+            prior = Some(marker(&entered, prior.as_deref()));
+            // Let the nudge's own check pass while the worker is held.
+            std::thread::sleep(Duration::from_millis(20));
+            let t = std::time::Instant::now();
+            std::fs::write(&hold, "release").unwrap();
+            child.frame(is_unparked, WAIT).expect("Unparked");
+            took.push(t.elapsed());
+        }
+        took.sort();
+        let median = took[took.len() / 2];
+        assert!(
+            median < Duration::from_millis(15),
+            "median {median:?} of {took:?}"
+        );
+    }
+
     #[test]
     fn queued_unparked_precedes_parked_and_the_fresh_receipt() {
         if !lab_plugins::absent("queued_unparked_precedes_parked_and_the_fresh_receipt") {
