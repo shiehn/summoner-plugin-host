@@ -1021,10 +1021,12 @@ impl ChainState {
                 }
             }
         }
-        // Only nonzero ranges acquire natural release edges. A stopped visit,
-        // an explicit transport edge or a new range consumes/discards the old pending boundary.
-        let range = (v.loop_start > 0 && v.loop_start < v.loop_frames)
-            .then_some((v.loop_start, v.loop_frames));
+        // Every running loop with loop_start < loop_frames releases at its wrap; a loop whose events all end before its
+        // end holds nothing there. A stopped visit, an explicit transport edge or a new range consumes/discards the old
+        // pending boundary. Mutation `mutant_zero_start_no_wrap_release`: only nonzero starts.
+        let range = (v.loop_start < v.loop_frames
+            && (v.loop_start > 0 || !cfg!(mutant_zero_start_no_wrap_release)))
+        .then_some((v.loop_start, v.loop_frames));
         if self.ranged_loop != range || v.release || !v.playing {
             self.wrap_pending = false;
         }
