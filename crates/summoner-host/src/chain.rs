@@ -199,6 +199,17 @@ pub struct Procs {
     pub ios: runecraft_rt::arena::ArenaSlice<Io>,
 }
 
+// Two group bits, one parked bit and a generation encode each routing request atomically.
+const GROUP_BITS: u64 = 3;
+const PARKED_BIT: u64 = 4;
+const NEXT_ROUTE: u64 = 8;
+
+struct PendingUnpark {
+    routing: u64,
+    group: u32,
+    corr: Option<String>,
+}
+
 pub struct Chain {
     pub key: u64,
     pub geo: Geometry,
@@ -216,7 +227,9 @@ pub struct Chain {
     pub cells: Mutex<Option<runecraft_rt::arena::ArenaArc<[SlotCell]>>>,
     /// The raised-cosine table, built before the chain thread runs.
     fade: handover::Fade,
-    pub parked: AtomicBool,
+    routing: AtomicU64,
+    applied_routing: AtomicU64,
+    pending_unpark: Mutex<Option<PendingUnpark>>,
     /// a render set (`chain.load {role: render}`, or the region's render flag): its thread runs at QoS
     /// user-initiated (no time constraint, no workgroup), waits on its own `seq` (never a hub) and wakes `ack` after
     /// every block (the render worker waits on it); its slots are prepared offline (`Plugin::prepare_mode`).
@@ -281,6 +294,7 @@ impl Chain {
         render: bool,
         fans: summoner_rt::HubEndpoints,
     ) -> Chain {
+        let initial_group = u64::from(region.group().load(Ordering::Acquire).min(3));
         let c = Chain {
             key,
             geo,
@@ -307,7 +321,9 @@ impl Chain {
             }),
             cells: Mutex::new(None),
             fade: handover::Fade::default(),
-            parked: AtomicBool::new(false),
+            routing: AtomicU64::new(initial_group),
+            applied_routing: AtomicU64::new(u64::MAX),
+            pending_unpark: Mutex::new(None),
             render,
             render_ack_floor: AtomicU64::new(0),
             reported_latency: AtomicU32::new(0),
@@ -434,6 +450,68 @@ impl Chain {
                 None
             }
             None => Some(Vec::new()),
+        }
+    }
+
+    /// Reader-side routing request, ordered against the message thread's completion.
+    /// The worker never takes the pending lock.
+    pub(crate) fn request_routing(&self, group: u32, park: bool, corr: Option<&str>) -> usize {
+        let mut pending = self.pending_unpark.lock().unwrap();
+        let old = self.routing.load(Ordering::Relaxed);
+        let old_group = old & GROUP_BITS;
+        let target_group = if park {
+            old_group
+        } else {
+            u64::from(group.min(3))
+        };
+        let routing = (old & !(NEXT_ROUTE - 1)).wrapping_add(NEXT_ROUTE)
+            | target_group
+            | if park { PARKED_BIT } else { 0 };
+        if !park {
+            self.region
+                .group()
+                .store(target_group as u32, Ordering::Release);
+        }
+        *pending = (!park).then(|| PendingUnpark {
+            routing,
+            group,
+            corr: corr.map(str::to_owned),
+        });
+        self.routing.store(routing, Ordering::Release);
+        old_group as usize
+    }
+
+    pub(crate) fn cancel_unpark(&self) {
+        self.pending_unpark.lock().unwrap().take();
+    }
+
+    /// The main thread owns chain teardown and performs the existing wire send.
+    pub(crate) fn complete_unpark(&self, writer: &crate::wire::Writer) {
+        let mut pending = self.pending_unpark.lock().unwrap();
+        let Some(request) = pending.as_ref() else {
+            return;
+        };
+        if self.stop.load(Ordering::Acquire)
+            || !self
+                .thread
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished())
+        {
+            pending.take();
+            return;
+        }
+        if self.applied_routing.load(Ordering::Acquire) == request.routing {
+            let request = pending.take().expect("pending request");
+            let reply = summoner_proto::codec::ChainUnpark::new(self.key, request.group);
+            crate::wire::answer_event(
+                writer,
+                summoner_proto::codec::kind::CHAIN_UNPARKED,
+                &reply,
+                &[],
+                request.corr.as_deref(),
+            );
         }
     }
 
@@ -576,9 +654,10 @@ fn run_loop(c: &Chain, s: &mut Scratch) -> Vec<u64> {
     let r = &c.region;
     let mut done = r.ack().load(Ordering::Acquire);
     let mut woke = false;
+    let mut applied_routing = u64::MAX;
     loop {
-        // The hub switch: group, then its hub, then seq, every iteration.
-        let g = (r.group().load(Ordering::Acquire) as usize).min(RING_GROUPS - 1);
+        let routing = c.routing.load(Ordering::Acquire);
+        let g = (routing & GROUP_BITS) as usize;
         let h = c.page.hub(g).load(Ordering::Acquire);
         let seq = r.seq().load(Ordering::Acquire);
         answer_ping(r);
@@ -608,8 +687,14 @@ fn run_loop(c: &Chain, s: &mut Scratch) -> Vec<u64> {
         if seq < done {
             done = seq; // a reset seq: follow it
         }
-        // a parked chain and a render set wait on their own seq, never on a hub.
-        let waited = if c.render || c.parked.load(Ordering::SeqCst) {
+        // Commit after leaving the previous wait and selecting this iteration's hub.
+        // A ring before the new wait starts changes the word already read above.
+        if routing != applied_routing {
+            c.applied_routing.store(routing, Ordering::Release);
+            applied_routing = routing;
+        }
+        // A parked chain and a render set wait on their own seq, never on a hub.
+        let waited = if c.render || routing & PARKED_BIT != 0 {
             r.seq_waker()
                 .wait(seq, Some(Instant::now() + Duration::from_millis(250)))
         } else {

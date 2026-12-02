@@ -178,6 +178,7 @@ fn poll_plugins(sh: &Shared) -> bool {
     // One Turn per main-loop turn; at most one take of the turn may block.
     let mut turn = handover::Turn::new();
     for c in sh.all_chains() {
+        c.complete_unpark(&sh.w);
         // Every slot is polled (each takes its own notices), then the chain's latency is checked once.
         let mut any = false;
         for (k, s) in c.slots.iter().enumerate() {

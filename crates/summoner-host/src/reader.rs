@@ -1,4 +1,4 @@
-//! The reader thread: frames in. Inline ops (hello, ping, generations, park / unpark) are answered here; every
+//! The reader thread: frames in. Inline ops are answered here. Unpark completion waits for the worker. Every
 //! other op is receipt-acked here (before it runs) and posted to the message thread, which runs them in
 //! arrival order. A protocol error exits 4, as does a truncated control message (MSG_CTRUNC); a frame without its
 //! descriptor exits 5; EOF or a recv error (the host application is gone) exits 0.
@@ -181,6 +181,9 @@ pub fn reader_thread(
                     wire::reply(&w, k, id, &empty(), &[]);
                     let m: codec::ChainRef = meta(&f);
                     post(if k == kind::CHAIN_UNLOAD {
+                        if let Some(chain) = sh.chain(m.chain_key) {
+                            chain.cancel_unpark();
+                        }
                         Op::Unload(m.chain_key)
                     } else {
                         Op::Prepare(m.chain_key)
@@ -235,31 +238,22 @@ pub fn reader_thread(
 }
 
 /// `chain.park` / `chain.unpark`, inline: park wakes the chain off its hub so it re-checks and waits on its
-/// own seq; unpark is the hub switch: store the new group, wake the OLD hub once, wake a parked thread's seq, then
-/// `chain.unparked`.
+/// own seq. Unpark requests a hub switch and wakes the old hub and the dedicated seq.
+/// The message thread emits completion after the worker applies the request.
 fn park(sh: &Shared, m: codec::ChainUnpark, park: bool, corr: Option<&str>) {
     let Some(c) = sh.chain(m.chain_key) else {
         return;
     };
-    let page = sh.page();
+    let old_group = c.request_routing(m.group, park, corr);
+    if let Some(page) = sh.page() {
+        let _ = page.hub_waker(old_group).wake();
+    }
     if park {
-        c.parked.store(true, Ordering::SeqCst);
-        if let Some(p) = &page {
-            let g = c.region.group().load(Ordering::Acquire) as usize;
-            let _ = p.hub_waker(g).wake();
-        }
-        let r = codec::ChainRef::new(m.chain_key, true);
-        wire::answer_event(&sh.w, kind::CHAIN_PARKED, &r, &[], corr);
-        return;
+        let reply = codec::ChainRef::new(m.chain_key, true);
+        wire::answer_event(&sh.w, kind::CHAIN_PARKED, &reply, &[], corr);
+    } else {
+        let _ = c.region.seq_waker().wake_all();
     }
-    let old = c.region.group().swap(m.group.min(3), Ordering::AcqRel) as usize;
-    c.parked.store(false, Ordering::SeqCst);
-    if let Some(p) = &page {
-        let _ = p.hub_waker(old).wake();
-    }
-    let _ = c.region.seq_waker().wake_all();
-    let r = codec::ChainUnpark::new(m.chain_key, m.group);
-    wire::answer_event(&sh.w, kind::CHAIN_UNPARKED, &r, &[], corr);
 }
 
 /// A request's `corr`, if it meets the log's corr grammar; an invalid one is ignored and counted (never a refusal: the
