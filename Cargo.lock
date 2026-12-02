@@ -166,7 +166,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "orrery-time"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=004764c005ee2283757be566c44b95b3eb1e1590#004764c005ee2283757be566c44b95b3eb1e1590"
+source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d#bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d"
 
 [[package]]
 name = "pin-project-lite"
@@ -212,12 +212,12 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "runecraft-contracts"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=80ccdd9be1f03c11b856729b95329394ea784de5#80ccdd9be1f03c11b856729b95329394ea784de5"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63#29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63"
 
 [[package]]
 name = "runecraft-ipc"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=80ccdd9be1f03c11b856729b95329394ea784de5#80ccdd9be1f03c11b856729b95329394ea784de5"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63#29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63"
 dependencies = [
  "libc",
  "runecraft-rt",
@@ -227,7 +227,7 @@ dependencies = [
 [[package]]
 name = "runecraft-log"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=80ccdd9be1f03c11b856729b95329394ea784de5#80ccdd9be1f03c11b856729b95329394ea784de5"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63#29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63"
 dependencies = [
  "runecraft-contracts",
  "runecraft-ipc",
@@ -238,7 +238,7 @@ dependencies = [
 [[package]]
 name = "runecraft-rt"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=80ccdd9be1f03c11b856729b95329394ea784de5#80ccdd9be1f03c11b856729b95329394ea784de5"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63#29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63"
 dependencies = [
  "libc",
  "loom",

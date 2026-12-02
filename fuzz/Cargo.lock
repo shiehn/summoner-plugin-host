@@ -84,7 +84,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "orrery-time"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=004764c005ee2283757be566c44b95b3eb1e1590#004764c005ee2283757be566c44b95b3eb1e1590"
+source = "git+https://github.com/shiehn/orrery-musical-time.git?rev=bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d#bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d"
 
 [[package]]
 name = "proc-macro2"
@@ -113,7 +113,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "runecraft-contracts"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=13ac69be400a53d8ddaefa4ae7afdf9774c83d47#13ac69be400a53d8ddaefa4ae7afdf9774c83d47"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63#29adce8fc3677cd7b0fb6b72dd5dd6e3d93ced63"
 
 [[package]]
 name = "serde"
