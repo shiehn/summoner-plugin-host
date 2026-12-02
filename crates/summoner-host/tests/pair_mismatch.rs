@@ -135,18 +135,25 @@ fn a_crash_loop_ends_terminal_with_the_last_deaths_reason() {
     let c = bridge.counters().clone();
     let mut seen = Vec::new();
     let until = Instant::now() + Duration::from_secs(20);
-    while !seen.iter().any(|e| matches!(e, Event::Exhausted)) {
+    let exhausted = |seen: &[Event]| seen.iter().any(|e| matches!(e, Event::Exhausted));
+    // One child is alive per clock move: the first from the start, then one per move past its backoff (none spawns
+    // while the backoff waits on the manual clock). So the exits to wait for are the moves made, plus one.
+    let mut moves = 0;
+    while !exhausted(&seen) {
         assert!(Instant::now() < until, "not exhausted in 20 s: {seen:?}");
-        // The child's own exit first, in real time: a clock moved while the shell is still starting would pass its
+        // That child's own exit first, in real time: a clock moved while the shell is still starting would pass its
         // hello deadline (a deadline kill, `Protocol`), not the crash under test. Then past every backoff.
-        let before = exits(&seen);
-        while exits(&seen) == before {
+        while exits(&seen) <= moves && !exhausted(&seen) {
             assert!(Instant::now() < until, "no child exit in 20 s: {seen:?}");
             if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
                 seen.push(e);
             }
         }
+        if exhausted(&seen) {
+            break;
+        }
         clock.advance(Duration::from_secs(60));
+        moves += 1;
         let (btx, brx) = sync_channel(1);
         bridge
             .send(Command::Barrier(btx))
