@@ -1480,6 +1480,13 @@ pub enum Event {
         /// The slots that were live.
         slots: Vec<RestartedSlot>,
     },
+    /// The supervisor gave up: no child until a restart or a reopen. Emitted just before [`Event::Exhausted`], with
+    /// the death that made it terminal: a direct terminal ([`DownReason::Incompatible`], [`DownReason::PairMismatch`],
+    /// [`DownReason::Usage`]) or, once the attempts are used up, the last death's reason.
+    Terminal {
+        /// Why the host is down for good.
+        reason: DownReason,
+    },
     /// Three attempts failed: every chain stays silent until reopen or `plugin.restartHost`.
     Exhausted,
     /// A chain was parked.
@@ -2215,6 +2222,9 @@ enum ReaderEnd {
     EofMidFrame,
     /// A `recv` error: an ordinary death, attributed; counted as before.
     Recv(String),
+    /// The child closed its end with our bytes unread (`ECONNRESET`; Linux reports this where macOS reports EOF): a
+    /// child that exits before it reads its `hello` (a usage exit, before fd 3; a pair-mismatch refusal) ends so.
+    Reset,
     /// The decoder refused the stream ("protocol: …"): a protocol fault, never attributed.
     Refused(codec::ProtoError),
     /// The child sent descriptors (it never may): a protocol fault, never attributed.
@@ -2611,10 +2621,19 @@ impl Supervisor {
                                         !c.hello_ok || cfg!(mutant_usage_exit_ignores_hello)
                                     }) => {}
                             ReaderEnd::Eof => self.death(DownReason::Crash),
+                            // The same for a reset before the verified hello: on Linux a child that exits with our
+                            // hello unread ends its stream so, not with an EOF; its exit status decides (a usage
+                            // exit or a pair mismatch is terminal, anything else a crash). Mutation
+                            // `mutant_reset_before_hello_is_crash`: an attributed crash at once, the status unread.
+                            ReaderEnd::Reset
+                                if USAGE_EXIT_TERMINAL
+                                    && !cfg!(mutant_reset_before_hello_is_crash)
+                                    && self.child.as_ref().is_some_and(|c| !c.hello_ok) => {}
                             // A crash can cut a frame in half: attributed, as before, and counted as before.
-                            ReaderEnd::EofMidFrame | ReaderEnd::Recv(_) => {
+                            ReaderEnd::EofMidFrame | ReaderEnd::Recv(_) | ReaderEnd::Reset => {
                                 let what = match &end {
                                     ReaderEnd::Recv(e) => format!("a recv error: {e}"),
+                                    ReaderEnd::Reset => "a connection reset".into(),
                                     _ => "EOF mid-frame".into(),
                                 };
                                 let stderr_tag = self.cfg.names.stderr;
@@ -5344,15 +5363,24 @@ impl Supervisor {
             self.after_death_state(respawn)
         };
         if exhausted {
-            self.emit(Event::Exhausted);
+            self.terminal(reason);
         }
     }
 
     /// A death without a child to attribute (a failed spawn): arm the respawn, then report exhaustion.
-    fn after_death(&mut self, _reason: DownReason) {
+    fn after_death(&mut self, reason: DownReason) {
         if self.arm_respawn() {
-            self.emit(Event::Exhausted);
+            self.terminal(reason);
         }
+    }
+
+    /// The supervisor gave up: [`Event::Terminal`] with the death that made it so, then [`Event::Exhausted`], last.
+    /// Mutation `mutant_terminal_unannounced`: `Exhausted` alone, the reason lost.
+    fn terminal(&mut self, reason: DownReason) {
+        if !cfg!(mutant_terminal_unannounced) {
+            self.emit(Event::Terminal { reason });
+        }
+        self.emit(Event::Exhausted);
     }
 
     /// A death's state, before any of its events: the backoff ([`Supervisor::arm_respawn`]) or, for an incompatible
@@ -5891,6 +5919,7 @@ fn reader(
             Ok(runecraft_ipc::channel::RecvStatus::Data(n)) => n,
             // No deadline: a timeout is never seen (the read blocks until data or the end).
             Ok(runecraft_ipc::channel::RecvStatus::TimedOut) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break ReaderEnd::Reset,
             Err(e) => break ReaderEnd::Recv(e.to_string()),
         };
         if !fds.is_empty() {
@@ -6172,6 +6201,12 @@ impl Supervisor {
                 "bridge.hostRestarted",
                 reason = reason.wire_word(),
                 slots = slots.len()
+            ),
+            Event::Terminal { reason } => rec!(
+                self,
+                Level::Error,
+                "bridge.terminal",
+                reason = reason.wire_word()
             ),
             Event::Exhausted => rec!(self, Level::Error, "bridge.exhausted"),
             Event::Parked { key } => rec!(self, Level::Debug, "bridge.parked", chain = *key),

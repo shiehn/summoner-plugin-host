@@ -406,6 +406,7 @@ pub field summoner::supervisor::Event::StateTooLarge::bytes: u64
 pub field summoner::supervisor::Event::StateTooLarge::child_gen: u64
 pub field summoner::supervisor::Event::StateTooLarge::key: u64
 pub field summoner::supervisor::Event::StateTooLarge::slot: u32
+pub field summoner::supervisor::Event::Terminal::reason: summoner::supervisor::DownReason
 pub field summoner::supervisor::Event::Unparked::group: u8
 pub field summoner::supervisor::Event::Unparked::key: u64
 pub field summoner::supervisor::Event::WorkgroupAttached::joined: bool
@@ -614,6 +615,7 @@ pub variant summoner::supervisor::Event::StateApplied {}
 pub variant summoner::supervisor::Event::StateRead {}
 pub variant summoner::supervisor::Event::StateRefused {}
 pub variant summoner::supervisor::Event::StateTooLarge {}
+pub variant summoner::supervisor::Event::Terminal {}
 pub variant summoner::supervisor::Event::Unparked {}
 pub variant summoner::supervisor::Event::WorkgroupAttached {}
 pub variant summoner::supervisor::FinalizeError::Stale

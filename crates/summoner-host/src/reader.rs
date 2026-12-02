@@ -272,6 +272,20 @@ pub fn reader_thread(
                 _ => wire::error(&w, k, id, -32601, "not in summoner-host"),
             }
         }
+        // A descriptor rides on its frame's first byte. Where the kernel puts the boundary of a descriptor-bearing
+        // segment differs (Linux ends a recv after that byte's segment, so one recv can hold the tail of one frame and
+        // the head of the next with its descriptor; macOS starts a recv there), so strays are judged only at a frame
+        // boundary, once every frame this recv completed has been dispatched: with no frame half read, a descriptor
+        // still queued is one no frame claimed (beyond its fds, or on a kind that takes none). It is closed, counted on
+        // one stderr line, and never handed to a later frame. Mutation `mutant_stray_fds_kept`: it stays queued and
+        // the next `chain.load` maps it.
+        if dec.at_boundary() && !fds.is_empty() && !cfg!(mutant_stray_fds_kept) {
+            eprintln!(
+                "[summoner-host] {} descriptor(s) no frame claimed: closed",
+                fds.len()
+            );
+            fds.clear();
+        }
     }
 }
 

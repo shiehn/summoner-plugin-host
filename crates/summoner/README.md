@@ -38,8 +38,9 @@ channel it owns. Behind the `Bridge`, the supervisor's threads:
 | The host program speaks another protocol version | refuses it and does not respawn | `ChainDown` with `DownReason::Incompatible` |
 | The host program was started with bad arguments | treats it as your error, not a plugin's, and does not respawn | `ChainDown` with `DownReason::Usage` |
 
-After three failed attempts the supervisor stops (`Event::Exhausted`): chains stay silent until your application
-sends `Command::RestartHost`. A host program that stays up long enough (`Config::forgive_after`, 60 s) resets the
+After three failed attempts the supervisor stops: `Event::Terminal { reason }` (the death that ended it, or the
+direct terminal of the rows above) and then `Event::Exhausted`. Chains stay silent until your application sends
+`Command::RestartHost`. A host program that stays up long enough (`Config::forgive_after`, 60 s) resets the
 count.
 
 ## How it fits

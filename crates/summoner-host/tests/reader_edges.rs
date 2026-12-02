@@ -437,6 +437,98 @@ fn a_chain_load_with_two_descriptors_fails_alone_and_leaks_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A descriptor on a frame that claims none (here a `state.generations`, which takes no descriptor) is closed at the
+/// next frame boundary, never handed to a later frame: the next `chain.load` maps its own region, and the
+/// child holds no more descriptors than one load adds. Mutation `mutant_stray_fds_kept` (the stray stays queued: the
+/// load maps /dev/null, a region error) fails it.
+#[test]
+fn a_stray_descriptor_is_closed_and_never_handed_to_the_next_load() {
+    let mut c = Child::up("o7-stray");
+    assert!(c.load(1, Some), "a first load");
+    let after_one = c.open_fds();
+    assert!(c.load(2, Some), "a second load");
+    let per_load = c.open_fds() as i64 - after_one as i64;
+    let after_two = c.open_fds();
+    c.send_with_null_fds(
+        &codec::encode_msg(kind::STATE_GENERATIONS, 0, 77, &serde_json::json!({}), &[]),
+        1,
+    );
+    c.frame(|f| f.header.id == 77, Duration::from_secs(10))
+        .expect("state.generations' reply");
+    assert!(
+        c.load(3, Some),
+        "the next load maps its own region, not the stray"
+    );
+    assert_eq!(
+        c.open_fds() as i64 - after_two as i64,
+        per_load,
+        "the stray descriptor was closed"
+    );
+}
+
+/// Two descriptor-bearing frames whose boundary falls inside one recv: `chain.load` A is partly read, then (the child
+/// stopped meanwhile) A's tail and `chain.load` B with B's descriptor arrive together. On Linux the ancillary data's
+/// boundary is after its byte, so one recv returns A's tail and B's head with B's descriptor while A's own still
+/// waits in the queue: a stray judged then would close A's and hand B's to A, and B would die for want of one (exit
+/// 5). Strays are judged only at a frame boundary, so each load takes its own (both fail as /dev/null regions) and the
+/// child goes on. (macOS starts a recv at the descriptor-bearing byte, so the case never forms there.)
+#[test]
+fn a_frame_boundary_inside_one_recv_hands_each_load_its_own_descriptor() {
+    let mut c = Child::up("o8-split");
+    let load = |key: u64| {
+        let mut m = codec::ChainLoad::default();
+        m.chain_key = key;
+        m.rate = SR;
+        m.fds = 1;
+        let geo = Geometry::stereo(64);
+        m.max_frames = geo.max_frames;
+        m.ch_out = geo.ch_out;
+        codec::encode_msg(kind::CHAIN_LOAD, codec::FF_FDS, 400 + key, &m, &[])
+    };
+    let (a, b) = (load(51), load(52));
+    let hex = |f: &[u8]| -> String { f.iter().map(|x| format!("{x:02x}")).collect() };
+    let dup = OwnedFd::from(c.sock.try_clone().unwrap());
+    let py = r#"
+import array, os, signal, socket, sys, time
+s = socket.socket(fileno=0)
+pid = int(sys.argv[1]); a = bytes.fromhex(sys.argv[2]); b = bytes.fromhex(sys.argv[3])
+def fd(): return array.array("i", [os.open("/dev/null", os.O_RDONLY)]).tobytes()
+s.sendmsg([a[:1]], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd())])
+s.sendall(a[1:-8])
+time.sleep(0.3)
+os.kill(pid, signal.SIGSTOP)
+s.sendall(a[-8:])
+s.sendmsg([b[:1]], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd())])
+s.sendall(b[1:])
+time.sleep(0.1)
+os.kill(pid, signal.SIGCONT)
+"#;
+    let ok = std::process::Command::new("/usr/bin/python3")
+        .args(["-I", "-c", py, &c.pid.to_string(), &hex(&a), &hex(&b)])
+        .stdin(std::process::Stdio::from(dup))
+        .env_clear()
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "the sender ran");
+    for key in [51u64, 52] {
+        let f = c
+            .frame(
+                |f| {
+                    f.header.kind == kind::CHAIN_LOADED && f.header.id == 0 && {
+                        f.meta_as::<codec::ChainLoaded>()
+                            .is_ok_and(|r| r.chain_key == key)
+                    }
+                },
+                Duration::from_secs(10),
+            )
+            .unwrap_or_else(|| panic!("chain.loaded for {key}: the child died or never answered"));
+        let r: codec::ChainLoaded = f.meta_as().unwrap();
+        assert!(!r.ok, "a /dev/null region fails as a region error");
+    }
+    assert!(c.load(53, Some), "the child goes on");
+}
+
 /// `instanceId` present is checked, 0 included; absent, there is nothing to check.
 #[test]
 fn a_present_instance_id_is_checked_zero_included() {
