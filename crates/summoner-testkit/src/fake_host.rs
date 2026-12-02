@@ -270,6 +270,7 @@ struct Opts {
     mutant_pongs: bool,
     lie_quarantined: bool,
     hang_at_hello: bool,
+    hold_first_unparked: bool,
     tc_us: u64,
     stats: Option<String>,
     turns: Option<String>,
@@ -1000,6 +1001,7 @@ pub fn main() {
             "--mutant-reader-pongs" => opts.mutant_pongs = true,
             "--lie-quarantined" => opts.lie_quarantined = true,
             "--hang-at-hello" => opts.hang_at_hello = true,
+            "--hold-first-unparked" => opts.hold_first_unparked = true,
             "--mutant-hard-switch" => opts.mutant_hard_switch = true,
             "--mutant-no-delay-line" => opts.mutant_no_delay_line = true,
             "--tc-us" => {
@@ -1244,6 +1246,8 @@ fn reader_thread(
     let mut buf = vec![0u8; 64 * 1024];
     let mut fds: VecDeque<OwnedFd> = VecDeque::new();
     let mut slot0 = slot0;
+    let mut hold_first_unparked = sh.opts.hold_first_unparked;
+    let mut held_unparked: Option<codec::ChainUnpark> = None;
     loop {
         let mut got = Vec::new();
         let n = match runecraft_ipc::uds::recv_with_fds(&sock, &mut buf, &mut got) {
@@ -1462,6 +1466,14 @@ fn reader_thread(
                                 let g = c.region.group().load(Ordering::Acquire) as usize;
                                 let _ = p.hub_waker(g).wake();
                             }
+                            if held_unparked
+                                .as_ref()
+                                .is_some_and(|held| held.chain_key == m.chain_key)
+                            {
+                                let held =
+                                    held_unparked.take().expect("held receipt for this chain");
+                                event(&w, kind::CHAIN_UNPARKED, &held, &[]);
+                            }
                             event(
                                 &w,
                                 kind::CHAIN_PARKED,
@@ -1478,12 +1490,13 @@ fn reader_thread(
                                 let _ = p.hub_waker(old).wake();
                             }
                             let _ = c.region.seq_waker().wake_all();
-                            event(
-                                &w,
-                                kind::CHAIN_UNPARKED,
-                                &codec::ChainUnpark::new(m.chain_key, m.group),
-                                &[],
-                            );
+                            let receipt = codec::ChainUnpark::new(m.chain_key, m.group);
+                            if hold_first_unparked {
+                                hold_first_unparked = false;
+                                held_unparked = Some(receipt);
+                            } else {
+                                event(&w, kind::CHAIN_UNPARKED, &receipt, &[]);
+                            }
                         }
                     }
                 }

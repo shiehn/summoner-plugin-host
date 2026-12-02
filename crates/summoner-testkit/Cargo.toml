@@ -17,6 +17,13 @@ runecraft-ipc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+runecraft-contracts.workspace = true
+
+[[test]]
+name = "supervisor_park_cache"
+harness = false
+
 # The fake host's parent watch (src/fake_host.rs): mutant_fake_parent_read_late (the parent read after set-up) and
 # mutant_fake_parent_launchd_alive (launchd as the parent not gone) each fail the host application's orphan-watch before-main
 # cases (RUSTFLAGS="--cfg <mutant>" in a separate target dir; never in a normal build).

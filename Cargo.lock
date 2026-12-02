@@ -490,6 +490,7 @@ version = "0.4.1"
 name = "summoner-testkit"
 version = "0.4.1"
 dependencies = [
+ "runecraft-contracts",
  "runecraft-ipc",
  "runecraft-rt",
  "serde",
