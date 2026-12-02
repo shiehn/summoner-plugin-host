@@ -100,6 +100,13 @@ fn a_pair_mismatch_exit_before_hello_is_terminal_and_unblamed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// How many child exits `seen` holds.
+fn exits(seen: &[Event]) -> usize {
+    seen.iter()
+        .filter(|e| matches!(e, Event::ChildExited { .. }))
+        .count()
+}
+
 /// `Event::Terminal {reason: want}` is the event just before the last `Exhausted`.
 fn assert_terminal_before_exhausted(seen: &[Event], want: DownReason) {
     let at = seen
@@ -132,8 +139,8 @@ fn a_crash_loop_ends_terminal_with_the_last_deaths_reason() {
         assert!(Instant::now() < until, "not exhausted in 20 s: {seen:?}");
         // The child's own exit first, in real time: a clock moved while the shell is still starting would pass its
         // hello deadline (a deadline kill, `Protocol`), not the crash under test. Then past every backoff.
-        let exits = seen.iter().filter(|e| matches!(e, Event::ChildExited { .. })).count();
-        while seen.iter().filter(|e| matches!(e, Event::ChildExited { .. })).count() == exits {
+        let before = exits(&seen);
+        while exits(&seen) == before {
             assert!(Instant::now() < until, "no child exit in 20 s: {seen:?}");
             if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
                 seen.push(e);
