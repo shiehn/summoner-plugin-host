@@ -857,6 +857,7 @@ fn fresh_prepare_reports_input_acceptance_changes() {
 
 /// A hostile AU disabled by its fader (`--test-slot-enabled 0:off@10`) with latency 4096 (raised at block 2, while
 /// enabled: a disabled AU at latency 0 is not called, so its parameters never reach it) moves to 2048 at block 250,
+/// then (`second`) to 1024 inside that move's fade,
 /// on a 100 Hz sine. An AU's latency move has no handover (`latency.changed` alone), so the fader's bypass tap moves
 /// from delay 4096 to 2048 itself: it crossfades over the handover's fade, and every sample-to-sample step from the
 /// disable on stays within the handover's bound `A·ω + π/(2F)·2A` (measured before the fix: 0.37-0.75, a full-swing
@@ -868,6 +869,27 @@ fn a_disabled_aus_latency_move_crossfades_its_bypass_within_the_fade_bound() {
     ) {
         return;
     }
+    disabled_au_latency_moves(false);
+}
+
+/// The test above with a second move inside the first's fade, through the real chain thread: the AU moves to 2048 at
+/// block 250 and to 1024 at block 251, each block followed by a wait (up to 1 s) for that move's notice, so the chain
+/// reads the moved latency in the next block (both notices must arrive in those waits). So the chain sees 2048 at block 251 (a fade from
+/// 4096 starts, FADE = 144 frames, 2.25 blocks) and 1024 at block 252, inside it: the tap keeps reading the bypass at
+/// the fade's target, 2048, until the fade ends, then fades on to 1024, within the same bound. Mutation
+/// `mutant_bypass_tap_reads_live` (mid-fade the bypass is read at the live 1024) jumps.
+#[test]
+fn a_second_latency_move_inside_a_disabled_aus_bypass_fade_stays_within_the_bound() {
+    if lab_plugins::absent(
+        "a_second_latency_move_inside_a_disabled_aus_bypass_fade_stays_within_the_bound",
+    ) {
+        return;
+    }
+    disabled_au_latency_moves(true);
+}
+
+/// One run of the two tests above; asserts the bound from the disable on.
+fn disabled_au_latency_moves(second: bool) {
     const A: f32 = 0.5;
     let w = 2.0 * std::f64::consts::PI * 100.0 / 48_000.0;
     let sine: Arc<[f32]> = (0..48_000 * 4)
@@ -917,15 +939,32 @@ fn a_disabled_aus_latency_move_crossfades_its_bypass_within_the_fade_bound() {
         if k == 250 {
             eng.set_param(0, 0, 0.25);
         }
+        if second && k == 251 {
+            eng.set_param(0, 0, 0.125);
+        }
         y.extend(eng.block());
         assert!(settle(&link, Duration::from_millis(600)), "the chain acked");
-        // Real-time pacing: the latency notice reaches the host on its message thread.
-        std::thread::sleep(Duration::from_micros(1333));
-        while let Ok(e) = rig.rx.try_recv() {
-            if let Event::LatencyChanged { link, .. } = &e {
-                moves.push((k, link.plugin_latency));
+        // Real-time pacing: the latency notice reaches the host on its message thread. With `second`, each of the two
+        // moves' blocks is followed by a wait for its notice (the child swaps the latency the chain reads before it
+        // sends the notice), so each move reaches the chain in the next block.
+        let wait_for = match k {
+            250 if second => Some(2048),
+            251 if second => Some(1024),
+            _ => None,
+        };
+        let until = Instant::now() + Duration::from_secs(1);
+        loop {
+            std::thread::sleep(Duration::from_micros(1333));
+            while let Ok(e) = rig.rx.try_recv() {
+                if let Event::LatencyChanged { link, .. } = &e {
+                    moves.push((k, link.plugin_latency));
+                }
+                rig.seen.push(e);
             }
-            rig.seen.push(e);
+            let arrived = wait_for.is_none_or(|l| moves.last().is_some_and(|m| *m == (k, l)));
+            if arrived || Instant::now() >= until {
+                break;
+            }
         }
     }
     let at_2048 = moves.iter().find(|(_, l)| *l == 2048).map(|(k, _)| *k);
@@ -933,6 +972,13 @@ fn a_disabled_aus_latency_move_crossfades_its_bypass_within_the_fade_bound() {
         moves.iter().any(|(_, l)| *l == 4096) && at_2048.is_some_and(|k| k >= 250),
         "both moves reported: {moves:?}"
     );
+    if second {
+        assert_eq!(
+            moves[moves.len() - 2..],
+            [(250, 2048), (251, 1024)],
+            "each move seen by the chain in the block after it, the second inside the first's fade: {moves:?}"
+        );
+    }
     // From well after the disable's fade (block 20) to the end: the steady bypass and the move.
     let (at, step) = (20 * B..y.len())
         .map(|t| (t, (y[t] - y[t - 1]).abs()))

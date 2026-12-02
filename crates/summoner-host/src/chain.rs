@@ -1106,8 +1106,11 @@ fn process_block(c: &Chain, s: &mut Scratch, n: u64) {
                 *t = t.step(live, fade_tap);
                 *t
             });
-            // Outside a handover the bypass is read at the tap's latency: the live one, or, mid-fade, the fade's target.
+            // Outside a handover the bypass is read at the tap's latency: the live one, or, mid-fade, the fade's target
+            // (a move during a fade waits for it). Mutation `mutant_bypass_tap_reads_live`: mid-fade it is read at the
+            // live latency, so a second move inside a fade jumps the new delay.
             let byp_l = match tap {
+                Some(_) if fade_tap && cfg!(mutant_bypass_tap_reads_live) => live,
                 Some(t) if fade_tap => t.latency,
                 _ => byp_l,
             };
