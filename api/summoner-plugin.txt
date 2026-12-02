@@ -116,6 +116,7 @@ pub fn summoner_plugin::handover::Turn::new() -> summoner_plugin::handover::Turn
 pub fn summoner_plugin::handover::Turn::record_waits(&mut self, n: u32)
 pub fn summoner_plugin::handover::Turn::waits(&self) -> u32
 pub fn summoner_plugin::handover::cycle_budget(max_frames: u32, rate: f64) -> core::time::Duration
+pub fn summoner_plugin::handover::force_bound(max_frames: u32, rate: f64, render: bool) -> core::option::Option<core::time::Duration>
 pub fn summoner_plugin::handover::state_name(w: u32) -> &'static str
 pub fn summoner_plugin::handover::take_bound(max_frames: u32, rate: f64) -> core::time::Duration
 pub fn summoner_plugin::handover::take_horizon(render: bool) -> core::time::Duration

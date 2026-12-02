@@ -88,6 +88,8 @@ pub mod kind {
     /// Protocol 3.7 (additive): set one plugin parameter of a live slot by its
     /// own id, normalized; answered once set on the message thread ([`super::ParamSetReply`], with its read-back).
     pub const PARAM_SET: u16 = 35;
+    /// `chain.finalizeRender` (MainThread), answered with the render-pass verdict.
+    pub const CHAIN_FINALIZE_RENDER: u16 = 36;
     // Events.
     /// `chain.loaded` (event).
     pub const CHAIN_LOADED: u16 = 48;
@@ -144,6 +146,7 @@ pub const KINDS: &[(&str, u16)] = &[
     ("param.list", kind::PARAM_LIST),
     ("slot.setEnabled", kind::SLOT_SET_ENABLED),
     ("param.set", kind::PARAM_SET),
+    ("chain.finalizeRender", kind::CHAIN_FINALIZE_RENDER),
     ("chain.prepareFresh", kind::CHAIN_PREPARE_FRESH),
     ("chain.preparedFresh", kind::CHAIN_PREPARED_FRESH),
     ("chain.loaded", kind::CHAIN_LOADED),
@@ -169,7 +172,7 @@ pub fn kind_name(k: u16) -> Option<&'static str> {
 }
 
 fn is_request_kind(k: u16) -> bool {
-    matches!(k, 1..=5 | 16..=25 | 32..=35 | 64)
+    matches!(k, 1..=5 | 16..=25 | 32..=36 | 64)
 }
 
 fn is_event_kind(k: u16) -> bool {
@@ -665,6 +668,9 @@ pub struct HelloReply {
     /// The child-wide memory it could not wire. Absent reads 0.
     #[serde(skip_serializing_if = "is_zero")]
     pub unwired_bytes: u64,
+    /// Whether this child implements `chain.finalizeRender`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub finalize_render: bool,
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -1053,6 +1059,71 @@ impl ChainRef {
     pub fn new(chain_key: u64, ok: bool) -> ChainRef {
         ChainRef { chain_key, ok }
     }
+}
+
+/// Identifies the completed pass of a render chain. The ack increases across fresh prepares.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeRender {
+    /// Render chain key within this child incarnation.
+    pub chain_key: u64,
+    /// Sequence of the last acknowledged audio block in the pass.
+    pub last_ack: u64,
+}
+
+/// Why a restart made the pass incomplete.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum IncompleteTake {
+    /// The take was forced.
+    Forced,
+    /// The take was abandoned.
+    Abandoned,
+    /// A restart still needs audio to complete.
+    Pending,
+}
+
+/// The render child verdict for exactly one acknowledged pass.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum RenderVerdict {
+    /// All restart work attributable to the pass was checked and the pass is complete.
+    Clean,
+    /// An incomplete take invalidates the rendered pass.
+    Incomplete {
+        /// Slot in the render chain.
+        slot: u32,
+        /// How the take failed to complete.
+        reason: IncompleteTake,
+    },
+    /// The key names no prepared render chain.
+    WrongChain,
+    /// The ack is zero, stale, or an audio block is still in flight.
+    WrongAck,
+}
+
+/// The result for the key and ack echoed from the request.
+///
+/// ```
+/// use summoner_proto::codec::{FinalizeRender, FinalizedRender, IncompleteTake, RenderVerdict};
+///
+/// let pass = FinalizeRender { chain_key: 7, last_ack: 52 };
+/// let done = FinalizedRender {
+///     pass,
+///     verdict: RenderVerdict::Incomplete { slot: 0, reason: IncompleteTake::Pending },
+/// };
+/// assert_eq!(done.pass, pass);
+/// assert_ne!(done.verdict, RenderVerdict::Clean);
+/// ```
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizedRender {
+    /// The pass being finalized.
+    #[serde(flatten)]
+    pub pass: FinalizeRender,
+    /// The child's actual verdict.
+    #[serde(flatten)]
+    pub verdict: RenderVerdict,
 }
 
 /// `chain.prepared` (a [`ChainRef`] on the wire up to 3.5). *(protocol 3.6; additive)* The chain's wired
@@ -2529,6 +2600,7 @@ pub fn check_to_host(f: &Frame) -> Result<(), ProtoError> {
         PARAM_LIST => f.meta_as::<ParamListReply>().map(|_| ()),
         SLOT_SET_ENABLED => f.meta_as::<SlotEnabledReply>().map(|_| ()),
         PARAM_SET => f.meta_as::<ParamSetReply>().map(|_| ()),
+        CHAIN_FINALIZE_RENDER => f.meta_as::<FinalizedRender>().map(|_| ()),
         CHAIN_LOADED => f.meta_as::<ChainLoaded>().map(|_| ()),
         CHAIN_UNLOADED | CHAIN_PARKED => f.meta_as::<ChainRef>().map(|_| ()),
         CHAIN_PREPARED => f.meta_as::<ChainPrepared>().map(|_| ()),
@@ -3957,6 +4029,17 @@ mod tests {
                         value: 0.5,
                     });
                     corr_round_trip(&ParamSetReply::default());
+                }
+                kind::CHAIN_FINALIZE_RENDER => {
+                    let pass = FinalizeRender {
+                        chain_key: 1,
+                        last_ack: 9,
+                    };
+                    corr_round_trip(&pass);
+                    corr_round_trip(&FinalizedRender {
+                        pass,
+                        verdict: RenderVerdict::Clean,
+                    });
                 }
                 kind::CHAIN_LOADED => corr_round_trip(&ChainLoaded::default()),
                 kind::CHAIN_PREPARED => corr_round_trip(&ChainPrepared {

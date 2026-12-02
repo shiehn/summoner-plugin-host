@@ -52,6 +52,14 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
 - `summoner_proc::Notice::Awaiting` and `Notice::Unapplied`, with `summoner_proc::RESTART_WATCH` (2 s) and
   `RESTART_WATCH_POLL` (10 ms): a plugin that announced a latency change its reported latency does not show yet keeps
   watching it, and the host polls at the watch's pace meanwhile; a change that never shows ends the watch once.
+- Render finalization (protocol control frame `chain.finalizeRender`, `codec::kind::CHAIN_FINALIZE_RENDER` = 36):
+  after a render pass the host asks the child for a correlated verdict on the pass's last block,
+  `codec::RenderVerdict` (`Clean`; `Incomplete { slot, reason }` with `codec::IncompleteTake::{Pending, Forced,
+  Abandoned}`; `WrongAck`; `WrongChain`), offered at hello (`HelloReply::finalize_render`). On the host side:
+  `supervisor::Command::FinalizeRender` and `supervisor::FinalizeError`; `render::Fault` and `render::RenderError` gain
+  `HandoverPending { slot }` and `HandoverIncomplete { slot, forced }`. A render set's latency handover is never
+  forced: `handover::force_bound` answers `None` for one, and its take is abandoned only past
+  `handover::TAKE_HORIZON_RENDER` (33 s).
 
 ### Changed (breaking, on macOS)
 

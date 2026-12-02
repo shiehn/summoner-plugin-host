@@ -245,6 +245,20 @@ pub enum RenderError {
         /// The wait call's errno.
         errno: i32,
     },
+    /// A plugin of the render set did not finish its latency change inside the render: the child forced the take
+    /// (an older child) or abandoned it at its horizon. The bounced audio would carry the hard switch or the
+    /// pass-through, so the render fails and nothing is written. Not retryable: the same plugin does it again.
+    HandoverIncomplete {
+        /// The slot, in chain order.
+        slot: u32,
+        /// The take was forced (else it was abandoned).
+        forced: bool,
+    },
+    /// Restart work at the final ack needs another block and cannot finish this pass.
+    HandoverPending {
+        /// The slot, in chain order.
+        slot: u32,
+    },
 }
 
 impl RenderError {
@@ -288,6 +302,19 @@ impl std::fmt::Display for RenderError {
             RenderError::Spent => write!(
                 f,
                 "the render set's exchange was abandoned by an earlier cancel or timeout"
+            ),
+            RenderError::HandoverIncomplete { slot, forced } => write!(
+                f,
+                "a plugin (slot {slot}) did not finish its latency change{}; the render was not written",
+                if *forced {
+                    " (its take was forced)"
+                } else {
+                    ""
+                }
+            ),
+            RenderError::HandoverPending { slot } => write!(
+                f,
+                "a plugin (slot {slot}) still needed to finish its latency change at the end of the pass; the render was not written"
             ),
         }
     }
@@ -370,6 +397,19 @@ pub enum Fault {
         /// The wait call's errno.
         errno: i32,
     },
+    /// The child reported a slot's latency change as forced or abandoned during the render (`slot.reactivated`):
+    /// the caller's verdict, recorded with [`RenderJob::fail`].
+    HandoverIncomplete {
+        /// The slot, in chain order.
+        slot: u32,
+        /// The take was forced (else it was abandoned).
+        forced: bool,
+    },
+    /// The final ack arrived while a plugin still needed another block for its handover.
+    HandoverPending {
+        /// The slot, in chain order.
+        slot: u32,
+    },
 }
 
 impl Fault {
@@ -398,6 +438,10 @@ impl Fault {
                 "a render set with {ch_in} inputs (the worker stages at most 2)"
             )),
             Fault::WaitFailed { seq, errno } => RenderError::WaitFailed { seq, errno },
+            Fault::HandoverIncomplete { slot, forced } => {
+                RenderError::HandoverIncomplete { slot, forced }
+            }
+            Fault::HandoverPending { slot } => RenderError::HandoverPending { slot },
         }
     }
 
@@ -416,6 +460,10 @@ impl Fault {
             Fault::Threw { seq, status } => (11, seq << 8 | (status & 0xff) as u64),
             Fault::Inputs { ch_in } => (12, ch_in as u64),
             Fault::WaitFailed { seq, errno } => (13 | (errno as u32) << 8, seq),
+            Fault::HandoverIncomplete { slot, forced } => {
+                (14, (slot as u64) << 1 | u64::from(forced))
+            }
+            Fault::HandoverPending { slot } => (15, u64::from(slot)),
         }
     }
 
@@ -443,6 +491,11 @@ impl Fault {
                 status: (v & 0xff) as u32,
             },
             12 => Fault::Inputs { ch_in: v as u32 },
+            14 => Fault::HandoverIncomplete {
+                slot: (v >> 1) as u32,
+                forced: v & 1 == 1,
+            },
+            15 => Fault::HandoverPending { slot: v as u32 },
             c if c & 0xff == 13 => Fault::WaitFailed {
                 seq: v,
                 errno: (c >> 8) as i32,
@@ -1099,6 +1152,92 @@ fn admit_at(m: RenderMemory, pressure: Option<u32>) -> Result<RenderMemory, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_fault_round_trips_through_its_code() {
+        let all = [
+            Fault::NotARenderSet { flags: 0x30 },
+            Fault::Frames {
+                frames: 600,
+                max: 512,
+            },
+            Fault::Midi { count: 9, max: 8 },
+            Fault::Params { count: 7, max: 6 },
+            Fault::ShortBuffer,
+            Fault::Split,
+            Fault::Cancelled { seq: 5 },
+            Fault::TimedOut { seq: 6 },
+            Fault::Spent,
+            Fault::Skipped {
+                seq: 7,
+                status: 0x4,
+            },
+            Fault::Threw {
+                seq: 8,
+                status: 0x8,
+            },
+            Fault::Inputs { ch_in: 3 },
+            Fault::WaitFailed { seq: 9, errno: 22 },
+            Fault::HandoverIncomplete {
+                slot: 0,
+                forced: false,
+            },
+            Fault::HandoverIncomplete {
+                slot: 31,
+                forced: true,
+            },
+            Fault::HandoverIncomplete {
+                slot: u32::MAX,
+                forced: false,
+            },
+            Fault::HandoverPending { slot: u32::MAX },
+        ];
+        for f in all {
+            let (code, v) = f.code();
+            assert_eq!(
+                Fault::from_code(code, v),
+                Some(f),
+                "{f:?} as ({code}, {v:#x})"
+            );
+        }
+        assert_eq!(Fault::from_code(0, 0), None);
+        assert_eq!(Fault::from_code(16, 0), None);
+    }
+
+    #[test]
+    fn an_incomplete_handover_fails_the_job_worded_and_is_not_retryable() {
+        let job = RenderJob::new(RenderConfig::default(), Arc::new(AtomicBool::new(false)), 0);
+        assert_eq!(job.fault(), None);
+        job.fail(Fault::HandoverIncomplete {
+            slot: 2,
+            forced: false,
+        });
+        // The first fault wins: a later one does not replace it.
+        job.fail(Fault::TimedOut { seq: 4 });
+        let e = job.fault().expect("failed");
+        assert_eq!(
+            e,
+            RenderError::HandoverIncomplete {
+                slot: 2,
+                forced: false
+            }
+        );
+        assert!(!e.retryable());
+        assert_eq!(
+            e.to_string(),
+            "a plugin (slot 2) did not finish its latency change; the render was not written"
+        );
+        let forced = RenderError::HandoverIncomplete {
+            slot: 1,
+            forced: true,
+        };
+        assert!(!forced.retryable());
+        assert_eq!(
+            forced.to_string(),
+            "a plugin (slot 1) did not finish its latency change (its take was forced); the render was not \
+             written"
+        );
+    }
 
     #[test]
     fn the_budget_parses_as_todays_engine_does() {

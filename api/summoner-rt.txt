@@ -252,6 +252,9 @@ pub field summoner_rt::render::BlockOutcome::status: u32
 pub field summoner_rt::render::Fault::Cancelled::seq: u64
 pub field summoner_rt::render::Fault::Frames::frames: u32
 pub field summoner_rt::render::Fault::Frames::max: u32
+pub field summoner_rt::render::Fault::HandoverIncomplete::forced: bool
+pub field summoner_rt::render::Fault::HandoverIncomplete::slot: u32
+pub field summoner_rt::render::Fault::HandoverPending::slot: u32
 pub field summoner_rt::render::Fault::Inputs::ch_in: u32
 pub field summoner_rt::render::Fault::Midi::count: u32
 pub field summoner_rt::render::Fault::Midi::max: u32
@@ -274,6 +277,9 @@ pub field summoner_rt::render::RenderBlock::transport: orrery_time::Transport
 pub field summoner_rt::render::RenderConfig::block_budget: core::time::Duration
 pub field summoner_rt::render::RenderConfig::slice: core::time::Duration
 pub field summoner_rt::render::RenderError::Cancelled::seq: u64
+pub field summoner_rt::render::RenderError::HandoverIncomplete::forced: bool
+pub field summoner_rt::render::RenderError::HandoverIncomplete::slot: u32
+pub field summoner_rt::render::RenderError::HandoverPending::slot: u32
 pub field summoner_rt::render::RenderError::NotARenderSet::flags: u32
 pub field summoner_rt::render::RenderError::Skipped::seq: u64
 pub field summoner_rt::render::RenderError::Skipped::status: u32
@@ -564,6 +570,8 @@ pub variant summoner_rt::midi::Offered::Carried
 pub variant summoner_rt::midi::Offered::Dropped
 pub variant summoner_rt::render::Fault::Cancelled {}
 pub variant summoner_rt::render::Fault::Frames {}
+pub variant summoner_rt::render::Fault::HandoverIncomplete {}
+pub variant summoner_rt::render::Fault::HandoverPending {}
 pub variant summoner_rt::render::Fault::Inputs {}
 pub variant summoner_rt::render::Fault::Midi {}
 pub variant summoner_rt::render::Fault::NotARenderSet {}
@@ -576,6 +584,8 @@ pub variant summoner_rt::render::Fault::Threw {}
 pub variant summoner_rt::render::Fault::TimedOut {}
 pub variant summoner_rt::render::Fault::WaitFailed {}
 pub variant summoner_rt::render::RenderError::Cancelled {}
+pub variant summoner_rt::render::RenderError::HandoverIncomplete {}
+pub variant summoner_rt::render::RenderError::HandoverPending {}
 pub variant summoner_rt::render::RenderError::NotARenderSet {}
 pub variant summoner_rt::render::RenderError::Refused(alloc::string::String)
 pub variant summoner_rt::render::RenderError::Skipped {}

@@ -128,6 +128,7 @@ pub fn reader_thread(
                         msg.mach_slot0 = b;
                         msg.wired_bytes = wired_bytes;
                         msg.unwired_bytes = unwired_bytes;
+                        msg.finalize_render = true;
                         msg
                     };
                     wire::reply(&w, k, id, &r, &[]);
@@ -165,6 +166,10 @@ pub fn reader_thread(
                     let m: codec::ChainRef = meta(&f);
                     post(Op::PrepareFresh(m.chain_key));
                 }
+                kind::CHAIN_FINALIZE_RENDER => match f.meta_as::<codec::FinalizeRender>() {
+                    Ok(pass) => post(Op::FinalizeRender(id, pass)),
+                    Err(e) => wire::error(&w, k, id, -32602, &format!("chain.finalizeRender: {e}")),
+                },
                 kind::CHAIN_UNLOAD | kind::CHAIN_PREPARE => {
                     wire::reply(&w, k, id, &empty(), &[]);
                     let m: codec::ChainRef = meta(&f);

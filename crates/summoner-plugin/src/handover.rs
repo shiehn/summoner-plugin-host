@@ -42,7 +42,7 @@
 //! | `Cell::new(p)` | main | no | yes (and takes the mutex's lazy allocation) | one per hosted slot, at `chain.load` / `chain.prepare` |
 //! | `Cell::state()` | either | no | no | none (Acquire load) |
 //! | `Cell::announce()` | main | no | no | the restart flag is up; false unless the word is `HOSTED` (keep the flag) |
-//! | `Cell::force()` | main | no | no | after `announce`, past `take_bound`; `Ok` only from `DRAINING` |
+//! | `Cell::force()` | main | no | no | after `announce`, past `force_bound` (never on a render set); `Ok` only from `DRAINING` |
 //! | `Cell::take()` | main | no (one `try_lock`) | no | after `announce`; `Ok` only in `OUT` |
 //! | `Cell::try_take(past_bound)` | main | no | no | after `announce`; one per pending take per turn, and every take once `Turn::may_wait()` is false |
 //! | `Cell::take_blocking(bound, poll, give_up)` | main | yes: polls, at most `give_up` (`TAKE_GIVE_UP`, 2 s) | no | after `announce`; only while `Turn::may_wait()`; on `Err`, `Turn::record_waits(1)` and the re-attempt path |
@@ -57,7 +57,7 @@
 //! | `DelayLine::new(ch, latency, max_frames)` | main | no | yes | one per hosted effect slot, at prepare; C = max(L, `DELAY_MIN_CAPACITY`) |
 //! | `DelayLine::capacity()` | either | no | no | none |
 //! | `DelayLine::{write, read, advance}` | chain | no | no | every block, before the plugin: `write` each channel, `read` each, then `advance(frames)`; `read` false = misaligned (count it) |
-//! | `take_bound`, `cycle_budget`, `take_horizon(render)` | either | no | no | pure: the child's geometry and role |
+//! | `take_bound`, `force_bound(max_frames, rate, render)`, `cycle_budget`, `take_horizon(render)` | either | no | no | pure: the child's geometry and role; a take is forced only past `force_bound` (`None`, a render set: never) |
 //! | `TAKE_GIVE_UP`, `TAKE_HORIZON`, `TAKE_HORIZON_RENDER`, `FADE`, `DELAY_MIN_CAPACITY`, `K_LATENCY_CHANGED`, `HOSTED`, `DRAINING`, `FADING`, `OUT`, `RETURNING` | either | | | constants |
 //!
 //! **Pub, but not a child's contract:** `HandoverMutant` and `Cell::with_mutant` (`cfg(loom)` only, the model's
@@ -126,6 +126,22 @@ pub fn take_bound(max_frames: u32, rate: f64) -> std::time::Duration {
     let b = max_frames.max(1);
     let blocks = if b >= FADE { 2 } else { FADE.div_ceil(b) + 1 };
     std::time::Duration::from_secs_f64(f64::from(blocks * b) / rate.max(1.0))
+}
+
+/// The bound past which a child's main thread forces a take on a chain of this geometry and role: [`take_bound`] on a
+/// live chain; **never** (`None`) on a render set. A live chain with no block for the bound is in a stall (at least
+/// two block budgets without a callback: the output already dropped out), and the forced take's fade-in from silence
+/// is the deadline path. A render set has no deadline: a gap between its blocks is another chain's work or a pass
+/// boundary, not a dropout, so a forced take there would write its drop to silence into the rendered output with
+/// nothing to mask it. A render set's take waits for the chain's own drain instead, bounded by
+/// [`take_horizon`]`(true)`; past it the cycle is abandoned without a take (`slot.reactivated {abandoned}`, never
+/// forced), and the host application fails the render rather than write it.
+pub fn force_bound(max_frames: u32, rate: f64, render: bool) -> Option<std::time::Duration> {
+    if render {
+        None
+    } else {
+        Some(take_bound(max_frames, rate))
+    }
 }
 
 /// The window by which a child's `slot.reactivated` `bypassedBlocks` may trail the host application's own count of that cycle's
@@ -874,6 +890,14 @@ mod tests {
         // B = 64 < 144: ⌈144 / 64⌉ + 1 = 4 blocks.
         assert!((ms(take_bound(64, 48_000.0)) - 4.0 * 64.0 / 48.0).abs() < 1e-5);
         assert!((ms(cycle_budget(512, 48_000.0)) - 4.0 * 512.0 / 48.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_render_set_never_forces_a_take_and_a_live_chain_forces_past_the_take_bound() {
+        for (b, rate) in [(64u32, 48_000.0), (512, 48_000.0), (512, 44_100.0)] {
+            assert_eq!(force_bound(b, rate, false), Some(take_bound(b, rate)));
+            assert_eq!(force_bound(b, rate, true), None);
+        }
     }
 
     #[test]

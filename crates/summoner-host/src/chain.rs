@@ -74,6 +74,8 @@ pub struct SlotEntry {
     pub unapplied: RateLimit,
     /// A take that was given up (or deferred: the turn's one wait spent), re-attempted each turn (message thread).
     pub pending: Mutex<Option<PendingTake>>,
+    /// Failed take retained until a render pass has been judged.
+    pub render_failure: Mutex<Option<summoner_proto::codec::IncompleteTake>>,
     /// The slot is enabled (`chain.load`'s `enabled`, absent = true;
     /// `slot.setEnabled`). Stored by the message thread (Release), read by the chain thread once per block (Acquire).
     /// Disabled, the slot outputs its bypass signal (an effect's input delayed by its latency, an instrument's
@@ -219,6 +221,8 @@ pub struct Chain {
     /// user-initiated (no time constraint, no workgroup), waits on its own `seq` (never a hub) and wakes `ack` after
     /// every block (the render worker waits on it); its slots are prepared offline (`Plugin::prepare_mode`).
     pub render: bool,
+    /// Finalization requires an acknowledgement newer than the last fresh prepare.
+    pub render_ack_floor: AtomicU64,
     /// The latency `chain.loaded` or the last `latency.changed` reported (message thread).
     pub reported_latency: AtomicU32,
     stop: AtomicBool,
@@ -305,6 +309,7 @@ impl Chain {
             fade: handover::Fade::default(),
             parked: AtomicBool::new(false),
             render,
+            render_ack_floor: AtomicU64::new(0),
             reported_latency: AtomicU32::new(0),
             stop: AtomicBool::new(false),
             tc_us,

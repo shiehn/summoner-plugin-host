@@ -23,7 +23,7 @@ use std::io::Write;
 #[cfg(all(unix, any(test, feature = "bench-seams")))]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -842,8 +842,30 @@ pub enum Command {
     /// Answered once this command and the tick after it have run (tests: a barrier with a manual clock; a
     /// rendezvous channel also holds the supervisor still).
     Barrier(SyncSender<()>),
+    /// Ask the current child to verify the final block of an offline render pass.
+    FinalizeRender {
+        /// Incarnation that supplied the render link.
+        incarnation: u64,
+        /// Render set and last acknowledged block.
+        pass: codec::FinalizeRender,
+        /// The render job's shared pass deadline.
+        deadline: std::time::Instant,
+        /// The render job's cancellation flag.
+        cancel: Arc<AtomicBool>,
+        /// Direct control reply, independent of the event queue.
+        reply: SyncSender<Result<codec::RenderVerdict, FinalizeError>>,
+    },
     /// Shut the child down and end the supervisor.
     Shutdown,
+}
+
+/// Why a render finalization could not establish a valid verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinalizeError {
+    /// The child does not advertise render finalization.
+    Unsupported,
+    /// The key, pass or child incarnation did not match.
+    Stale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1974,6 +1996,13 @@ enum Pending {
         burst: Option<u64>,
     },
     Receipt,
+    FinalizeRender {
+        incarnation: u64,
+        pass: codec::FinalizeRender,
+        deadline: std::time::Instant,
+        cancel: Arc<AtomicBool>,
+        reply: SyncSender<Result<codec::RenderVerdict, FinalizeError>>,
+    },
     StateGet {
         key: u64,
         slot: u32,
@@ -2008,6 +2037,13 @@ enum Pending {
         levels: u64,
     },
     Shutdown,
+}
+
+impl Pending {
+    fn expired_finalize(&self, now: std::time::Instant) -> bool {
+        matches!(self, Self::FinalizeRender { deadline, cancel, .. }
+            if now >= *deadline || cancel.load(Ordering::Acquire))
+    }
 }
 
 /// Whether a death is attributed or not.
@@ -2125,6 +2161,7 @@ struct Child {
     up_at: Duration,
     /// The reply to `hello` was decoded and passed the major check. Until then only `hello` is sent.
     hello_ok: bool,
+    finalize_render: bool,
     /// When the unverified `hello` becomes a no-blame kill (the hello's send time + [`Config::hello_deadline`]).
     hello_by: Duration,
     /// The hello's send, in real time (the round trip is measured whatever the configured clock).
@@ -2478,6 +2515,7 @@ impl Supervisor {
             page,
             up_at: now,
             hello_ok: false,
+            finalize_render: false,
             hello_by: now + self.cfg.hello_deadline,
             hello_sent: std::time::Instant::now(),
             spawn_started,
@@ -2755,10 +2793,15 @@ impl Supervisor {
         let mut stalled = false;
         let send_timeout = self.cfg.send_timeout;
         if let Some(c) = &mut self.child {
+            let now = std::time::Instant::now();
+            c.inflight.retain(|_, p| !p.expired_finalize(now));
             while c.inflight.len() < IN_FLIGHT
                 && !c.dead
                 && let Some(o) = c.queue.pop_front()
             {
+                if o.pending.as_ref().is_some_and(|p| p.expired_finalize(now)) {
+                    continue;
+                }
                 let id = u64::from_le_bytes(o.frame[F_ID..F_ID + 8].try_into().expect("8"));
                 // Each frame's send window is the configured send timeout from now (on unix each
                 // blocking write of it waits at most that long, as the fixed socket timeout did).
@@ -2897,7 +2940,13 @@ impl Supervisor {
                 }
             }
             Command::Unload { key } => {
-                if self.chains.remove(&key).is_some() {
+                if let Some(chain) = self.chains.remove(&key) {
+                    if chain.spec.role == codec::Role::Render {
+                        self.quarantine.retain(|(k, _)| *k != key);
+                        self.counters
+                            .chains_quarantined
+                            .store(self.quarantine.len() as u32, Ordering::Relaxed);
+                    }
                     self.publish_wired();
                     self.request(
                         kind::CHAIN_UNLOAD,
@@ -3001,6 +3050,43 @@ impl Supervisor {
                         Vec::new(),
                         Pending::Receipt,
                     );
+                }
+            }
+            Command::FinalizeRender {
+                incarnation,
+                pass,
+                deadline,
+                cancel,
+                reply,
+            } => {
+                let current = self
+                    .child
+                    .as_ref()
+                    .filter(|c| c.hello_ok && !c.dead && c.incarnation == incarnation);
+                let render = self
+                    .chains
+                    .get(&pass.chain_key)
+                    .is_some_and(|c| c.ready && c.spec.role == codec::Role::Render);
+                match current {
+                    Some(c) if render && c.finalize_render => self.request(
+                        kind::CHAIN_FINALIZE_RENDER,
+                        &pass,
+                        &[],
+                        Vec::new(),
+                        Pending::FinalizeRender {
+                            incarnation,
+                            pass,
+                            deadline,
+                            cancel,
+                            reply,
+                        },
+                    ),
+                    Some(_) if render => {
+                        let _ = reply.try_send(Err(FinalizeError::Unsupported));
+                    }
+                    _ => {
+                        let _ = reply.try_send(Err(FinalizeError::Stale));
+                    }
                 }
             }
             Command::ParamSet {
@@ -3375,6 +3461,25 @@ impl Supervisor {
             self.flush();
             match p {
                 Some(Pending::Hello) => self.on_hello(&f),
+                Some(Pending::FinalizeRender {
+                    incarnation,
+                    pass,
+                    reply,
+                    ..
+                }) => {
+                    let verdict = if incarnation == self.incarnation
+                        && h.kind == kind::CHAIN_FINALIZE_RENDER
+                        && !h.is_error()
+                    {
+                        f.meta_as::<codec::FinalizedRender>()
+                            .ok()
+                            .filter(|response| response.pass == pass)
+                            .map(|response| response.verdict)
+                    } else {
+                        None
+                    };
+                    let _ = reply.try_send(verdict.ok_or(FinalizeError::Stale));
+                }
                 Some(Pending::Generations { burst }) => self.on_generations(&f, burst),
                 Some(Pending::StateGet { key, slot, burst }) => {
                     self.on_state_get(&f, key, slot, burst)
@@ -3422,6 +3527,8 @@ impl Supervisor {
                     }
                 }
                 Some(_) => {}
+                // A finalized pass may have been cancelled or already answered.
+                None if h.kind == kind::CHAIN_FINALIZE_RENDER => {}
                 None => {
                     // A reply to nothing: a protocol fault.
                     self.protocol_fault(&format!(
@@ -3784,7 +3891,14 @@ impl Supervisor {
         self.emit(ev);
         // A take abandoned at the horizon never leaves the slot silently out of its cell. It is quarantined
         // (the notice is `Event::Quarantined`, op "reactivation"), and its chain is reloaded so the child hosts the
-        // slot as the empty pass-through (latency 0, no parameters), as the host application now models it.
+        // slot as the empty pass-through (latency 0, no parameters), as the host application now models it. A render
+        // set is not reloaded: its render fails on this report, and a reload would unload the set under the render's
+        // block in flight, whose exchange then waits out its whole budget and fails as a timeout. The render's owner
+        // unloads the set. `--cfg mutant_render_set_reloaded` (never in a normal build) reloads it.
+        let render = self
+            .chains
+            .get(&m.chain_key)
+            .is_some_and(|c| c.spec.role == codec::Role::Render);
         if m.abandoned && self.quarantine.insert((m.chain_key, m.slot)) {
             self.counters
                 .chains_quarantined
@@ -3795,7 +3909,9 @@ impl Supervisor {
                 plugin,
                 op: "reactivation".into(),
             });
-            self.start_reload(m.chain_key);
+            if !render || cfg!(mutant_render_set_reloaded) {
+                self.start_reload(m.chain_key);
+            }
         }
     }
 
@@ -4038,6 +4154,7 @@ impl Supervisor {
                 .child_protocol
                 .store(m.protocol, Ordering::Relaxed);
             c.hello_ok = true;
+            c.finalize_render = m.finalize_render;
             // Send -> verified, and posix_spawn's start -> verified (the budgets, 100 ms warm and 500 ms cold,
             // are asserted in the timing suite).
             let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
@@ -4854,6 +4971,13 @@ impl Supervisor {
     // -----------------------------------------------------------------------------------------------------------------
 
     fn tick(&mut self) {
+        if self.child.as_ref().is_some_and(|c| {
+            c.inflight
+                .values()
+                .any(|p| p.expired_finalize(std::time::Instant::now()))
+        }) {
+            self.flush();
+        }
         let now = self.now();
         if self.burst.as_ref().is_some_and(|b| now >= b.deadline) {
             self.finish_burst();

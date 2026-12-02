@@ -1385,3 +1385,351 @@ fn a_latency_restart_raised_inside_the_hosts_own_activation_is_dropped() {
         "the child's records were flushed"
     );
 }
+
+/// One render set of the lab hostile VST3 (an effect, `ch_in` 2, a block of `b` frames) driven as a render worker
+/// drives it: publish, wake `seq`, wait on `ack` (`summoner_rt::render`). The child gets `args`.
+struct RenderSet {
+    bridge: summoner::supervisor::Bridge,
+    rx: std::sync::mpsc::Receiver<Event>,
+    link: std::sync::Arc<summoner_rt::rt::ChainLink>,
+    eng: crate::common::drive::Drive,
+    key: u64,
+    incarnation: u64,
+}
+
+impl RenderSet {
+    fn start(key: u64, b: usize, args: &[&str], input: std::sync::Arc<[f32]>) -> RenderSet {
+        use crate::common::drive::{Bridged, Drive, Input};
+        use summoner_sys::bundle::{Bundle, Format};
+
+        let bundle = lab_plugins::dir().join("vst3/summoner-lab-hostile.vst3");
+        Bundle::check_dev(&bundle, Format::Vst3).unwrap_or_else(|error| {
+            panic!(
+                "hostile fixture {} is unavailable: {error}",
+                bundle.display()
+            );
+        });
+        let mut cfg = Config::new(child_bin(), SR, crate::common::state_hasher());
+        cfg.args = args.iter().map(Into::into).collect();
+        let (bridge, rx) = start(cfg);
+        let mut seen = Vec::new();
+        let xml = vst3_ref(&bundle, &hostile_cid(), "Summoner Lab Hostile");
+        let mut sp = spec(&[&xml]);
+        sp.geometry = Geometry {
+            ch_in: 2,
+            ..Geometry::stereo(b as u32)
+        };
+        sp.role = summoner_proto::codec::Role::Render;
+        bridge
+            .send(Command::Load {
+                key,
+                spec: sp,
+                states: vec![],
+            })
+            .map_err(|_| "busy")
+            .unwrap();
+        let ready = wait_for(&rx, &mut seen, |event| {
+            matches!(event,
+                Event::ChainReady { key: which, .. } | Event::ChainDown { key: which, .. }
+                    if *which == key)
+        });
+        let Event::ChainReady {
+            link,
+            incarnation,
+            slots,
+            ..
+        } = ready
+        else {
+            panic!("the render chain did not become ready: {ready:?}");
+        };
+        assert!(
+            slots.len() == 1 && slots[0].ok && !slots[0].quarantined,
+            "hostile fixture did not load: {slots:?}"
+        );
+        let eng = Drive::new(
+            Input::Once(input),
+            vec![Bridged {
+                params: vec![1.0],
+                ..Bridged::fx(&link)
+            }],
+            b,
+        );
+        RenderSet {
+            bridge,
+            rx,
+            link,
+            eng,
+            key,
+            incarnation,
+        }
+    }
+
+    fn finalize(&self, ack: u64) -> summoner_proto::codec::RenderVerdict {
+        let (reply, verdict) = std::sync::mpsc::sync_channel(1);
+        self.bridge
+            .send(Command::FinalizeRender {
+                incarnation: self.incarnation,
+                pass: summoner_proto::codec::FinalizeRender {
+                    chain_key: self.key,
+                    last_ack: ack,
+                },
+                deadline: Instant::now() + Duration::from_secs(4),
+                cancel: std::sync::Arc::default(),
+                reply,
+            })
+            .map_err(|_| "busy")
+            .unwrap();
+        verdict
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn set_state(&self, generation: u64, text: &[u8]) {
+        self.bridge
+            .send(Command::SetState {
+                key: self.key,
+                state: vst3_state(0, generation, text),
+            })
+            .map_err(|_| "busy")
+            .unwrap();
+    }
+
+    /// One render block; the left channel.
+    fn block(&mut self) -> Vec<f32> {
+        use runecraft_ipc::bridge::sync::Waited;
+        use std::sync::atomic::Ordering;
+        let y = self.eng.block();
+        let r = &self.link.region;
+        let _ = r.seq_waker().wake();
+        let until = Instant::now() + Duration::from_secs(5);
+        while r.ack().load(Ordering::Acquire) < r.seq().load(Ordering::Acquire) {
+            assert!(Instant::now() < until, "the render set never acked");
+            if let Waited::Failed(e) = r.ack_waker().wait(
+                r.ack().load(Ordering::Acquire),
+                Some(Instant::now() + Duration::from_millis(50)),
+            ) {
+                panic!("the render set's ack wait failed: {e}");
+            }
+        }
+        y
+    }
+
+    /// This set's slot.reactivated events so far: (latency, forced, abandoned).
+    fn reactivated(&self, into: &mut Vec<(u32, bool, bool)>) {
+        while let Ok(e) = self.rx.try_recv() {
+            if let Event::SlotReactivated {
+                key,
+                slot: 0,
+                latency,
+                forced_take,
+                abandoned,
+                ..
+            } = e
+                && key == self.key
+            {
+                into.push((latency, forced_take, abandoned));
+            }
+        }
+    }
+}
+
+/// A render set's latency handover is never forced (`summoner_plugin::handover::force_bound`): with every gap
+/// between two render blocks past the take bound (a render worker held by a slower chain: 30 ms at B = 64, where the
+/// bound is 5.33 ms, and at B = 512, where it is 21.33 ms), the take waits for the chain's own drain, every time. The
+/// rendered sine has no step past the handover's bound anywhere in the transition (a forced take's drop to silence at
+/// its block's first frame is a step of up to the sine's whole amplitude).
+///
+/// Mutation: the force bound applied to a render set too: the take is forced in a gap, `forced_take`, and the drop.
+#[test]
+fn a_render_sets_handover_waits_for_its_drain_past_any_block_gap() {
+    if lab_plugins::absent("a_render_sets_handover_waits_for_its_drain_past_any_block_gap") {
+        return;
+    }
+    const A: f32 = 0.5;
+    let w = 2.0 * std::f64::consts::PI * 100.0 / SR;
+    let frames = 48_000 * 6;
+    let sine: std::sync::Arc<[f32]> = (0..frames)
+        .map(|t| A * (w * t as f64).sin() as f32)
+        .collect();
+    for b in [64usize, 512] {
+        let mut set = RenderSet::start(21, b, &[], sine.clone());
+        let mut y = Vec::new();
+        let mut events = Vec::new();
+        let mut done: Option<usize> = None;
+        let mut k = 0;
+        while done.is_none_or(|d| k < d + 20) {
+            if k == 4 {
+                set.set_state(1, b"LATER=50:4096");
+            }
+            y.extend(set.block());
+            // A gap past the take bound after every block.
+            std::thread::sleep(Duration::from_millis(30));
+            set.reactivated(&mut events);
+            if done.is_none() && !events.is_empty() {
+                done = Some(k);
+            }
+            k += 1;
+            assert!(
+                k * b < frames - b,
+                "B = {b}: no slot.reactivated: {events:?}"
+            );
+        }
+        drop(set);
+        assert_eq!(
+            events,
+            [(4096, false, false)],
+            "B = {b}: one cycle, never forced, never abandoned"
+        );
+        let x = |t: usize, d: usize| if t >= d { sine[t - d] } else { 0.0 };
+        let p = (0..4 * b)
+            .find(|p| (b..4 * b).all(|t| y[t] == x(t, *p)))
+            .expect("the early blocks are the input at a fixed pipeline delay");
+        let first = (0..y.len())
+            .find(|&t| (y[t] - x(t, p)).abs() > 1e-6)
+            .expect("the output leaves delay 0");
+        let onset = (first..y.len())
+            .find(|&t| (t..y.len()).all(|u| y[u] == x(u, p + 4096)))
+            .expect("the output ends at delay 4096");
+        let (at, step) = (first.max(1)..onset)
+            .map(|t| (t, (y[t] - y[t - 1]).abs()))
+            .fold((0, 0.0f32), |m, s| if s.1 > m.1 { s } else { m });
+        let bound = A * w as f32
+            + std::f32::consts::PI / (2.0 * summoner_plugin::handover::FADE as f32) * (2.0 * A);
+        println!("render set B = {b}: largest step {step} at frame {at} (bound {bound})");
+        assert!(
+            step <= bound,
+            "B = {b}: a step of {step} at frame {at} inside a render set's handover (bound {bound}): a forced take's \
+             drop to silence"
+        );
+    }
+}
+
+/// A render set whose blocks stop while its slot is announced (the render paused past its horizon, here
+/// `--test-render-take-horizon-ms 300`) is never taken by force: the cycle is abandoned at the horizon
+/// (`slot.reactivated {abandoned, not forced}`), so no block is ever handed a forced take's drop to silence, and the
+/// host application fails the render on that report.
+///
+/// Mutations: the horizon not applied to a render set (an unbounded wait): no report; the take forced at the horizon
+/// (silence written on expiry): a report with `forced_take`, not abandoned.
+#[test]
+fn a_render_sets_handover_without_blocks_is_abandoned_at_its_horizon_never_forced() {
+    if lab_plugins::absent(
+        "a_render_sets_handover_without_blocks_is_abandoned_at_its_horizon_never_forced",
+    ) {
+        return;
+    }
+    let sine: std::sync::Arc<[f32]> = (0..48_000)
+        .map(|t| 0.5 * (2.0 * std::f64::consts::PI * 100.0 / SR * t as f64).sin() as f32)
+        .collect();
+    let mut set = RenderSet::start(22, 512, &["--test-render-take-horizon-ms", "300"], sine);
+    for _ in 0..4 {
+        set.block();
+    }
+    // The restart at 20 ms; then no block at all.
+    set.set_state(1, b"LATER=0:4096");
+    let mut events = Vec::new();
+    let until = Instant::now() + Duration::from_secs(3);
+    while events.is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+        set.reactivated(&mut events);
+    }
+    assert_eq!(
+        events.first().map(|e| (e.1, e.2)),
+        Some((false, true)),
+        "the render set's cycle abandoned at its horizon, never forced: {events:?}"
+    );
+    use std::sync::atomic::Ordering;
+    use summoner_proto::codec::{IncompleteTake, RenderVerdict};
+    let ack = set.link.region.ack().load(Ordering::Acquire);
+    assert_eq!(set.finalize(ack - 1), RenderVerdict::WrongAck);
+    assert_eq!(
+        set.finalize(ack),
+        RenderVerdict::Incomplete {
+            slot: 0,
+            reason: IncompleteTake::Abandoned,
+        }
+    );
+}
+
+#[test]
+fn a_fresh_prepare_preserves_the_render_sequence_and_rejects_the_previous_pass() {
+    if lab_plugins::absent(
+        "a_fresh_prepare_preserves_the_render_sequence_and_rejects_the_previous_pass",
+    ) {
+        return;
+    }
+    use std::sync::atomic::Ordering;
+    use summoner_proto::codec::RenderVerdict;
+    let input = vec![0.25; 8192].into();
+    let mut set = RenderSet::start(23, 512, &[], input);
+    set.block();
+    let old_ack = set.link.region.ack().load(Ordering::Acquire);
+    assert_eq!(set.finalize(old_ack), RenderVerdict::Clean);
+    set.bridge
+        .send(Command::PrepareFresh { key: set.key })
+        .map_err(|_| "busy")
+        .unwrap();
+    let mut seen = Vec::new();
+    wait_for(
+        &set.rx,
+        &mut seen,
+        |e| matches!(e, Event::PreparedFresh { key, ok: true, .. } if *key == set.key),
+    );
+    assert_eq!(set.finalize(old_ack), RenderVerdict::WrongAck);
+    set.block();
+    let ack = set.link.region.ack().load(Ordering::Acquire);
+    assert!(ack > old_ack);
+    assert_eq!(set.finalize(old_ack), RenderVerdict::WrongAck);
+    assert_eq!(set.finalize(ack), RenderVerdict::Clean);
+}
+
+/// Render finalization: a restart the plugin raises on the pass's last block (the hostile VST3's `LATER=0:4096`
+/// right after the last block: its latency moves at once, its controller raises `kLatencyChanged` 20 ms later) is
+/// answered `Incomplete {Pending}` at the pass's final verdict: the take needs another block, and a render set never
+/// forces one (its horizon here is the default 33 s, so nothing abandons it during the test). The verdict is asked at
+/// the last ack until the restart has been raised: before it the pass is clean, from it on pending, never clean
+/// again inside the test. The finalize reads the plugin's restart notices itself (it never waits for the message
+/// thread's poll).
+#[test]
+fn a_restart_on_the_last_block_is_pending_at_the_final_verdict() {
+    if lab_plugins::absent("a_restart_on_the_last_block_is_pending_at_the_final_verdict") {
+        return;
+    }
+    use std::sync::atomic::Ordering;
+    use summoner_proto::codec::{IncompleteTake, RenderVerdict};
+    let sine: std::sync::Arc<[f32]> = (0..48_000)
+        .map(|t| 0.5 * (2.0 * std::f64::consts::PI * 100.0 / SR * t as f64).sin() as f32)
+        .collect();
+    let mut set = RenderSet::start(24, 512, &[], sine);
+    for _ in 0..4 {
+        set.block();
+    }
+    let ack = set.link.region.ack().load(Ordering::Acquire);
+    assert_eq!(
+        set.finalize(ack),
+        RenderVerdict::Clean,
+        "before the restart"
+    );
+    set.set_state(1, b"LATER=0:4096");
+    let pending = RenderVerdict::Incomplete {
+        slot: 0,
+        reason: IncompleteTake::Pending,
+    };
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut verdict = RenderVerdict::Clean;
+    while verdict == RenderVerdict::Clean && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+        verdict = set.finalize(ack);
+    }
+    assert_eq!(
+        verdict, pending,
+        "a restart on the last block needs another block"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        set.finalize(ack),
+        pending,
+        "still pending: no block ran, nothing forced"
+    );
+}

@@ -92,6 +92,10 @@ pub struct Opts {
     /// `performClose:`), this long after the window opened: the user's close path, without a click.
     #[cfg(feature = "test-hooks")]
     pub press_close_ms: Option<u64>,
+    /// `--test-render-take-horizon-ms <ms>` (test-hooks): a render set's take is abandoned this long after its
+    /// announce, instead of `handover::TAKE_HORIZON_RENDER` (33 s).
+    #[cfg(feature = "test-hooks")]
+    pub render_take_horizon_ms: Option<u64>,
     /// `--test-minimize <ms>` (test-hooks): each editor window's minimise button is pressed once (AppKit's
     /// `performMiniaturize:`), this long after the window opened.
     #[cfg(feature = "test-hooks")]
@@ -260,6 +264,14 @@ fn parse_args(args: &[String]) -> Opts {
                     next()
                         .parse()
                         .unwrap_or_else(|_| usage("--test-press-close <ms>")),
+                )
+            }
+            #[cfg(feature = "test-hooks")]
+            "--test-render-take-horizon-ms" => {
+                o.render_take_horizon_ms = Some(
+                    next()
+                        .parse()
+                        .unwrap_or_else(|_| usage("--test-render-take-horizon-ms <ms>")),
                 )
             }
             #[cfg(feature = "test-hooks")]
@@ -477,6 +489,10 @@ fn main() {
         host::TEST_CYCLE_HOLD_MS.store(opts.cycle_hold_ms, std::sync::atomic::Ordering::Relaxed);
         chain::TEST_HOLD_AFTER_RETURN
             .store(opts.hold_after_return, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) = opts.render_take_horizon_ms {
+        host::TEST_RENDER_TAKE_HORIZON_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
     }
     let Some(fd) = transport::take_child_end() else {
         eprintln!("summoner-host: no descriptor 3 (run me through the bridge)");

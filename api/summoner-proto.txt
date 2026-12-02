@@ -92,12 +92,15 @@ impl core::clone::Clone for summoner_proto::codec::EditorOpened
 impl core::clone::Clone for summoner_proto::codec::EditorRef
 impl core::clone::Clone for summoner_proto::codec::EditorWindow
 impl core::clone::Clone for summoner_proto::codec::ErrorReply
+impl core::clone::Clone for summoner_proto::codec::FinalizeRender
+impl core::clone::Clone for summoner_proto::codec::FinalizedRender
 impl core::clone::Clone for summoner_proto::codec::Frame
 impl core::clone::Clone for summoner_proto::codec::GenEntry
 impl core::clone::Clone for summoner_proto::codec::Generations
 impl core::clone::Clone for summoner_proto::codec::Header
 impl core::clone::Clone for summoner_proto::codec::Hello
 impl core::clone::Clone for summoner_proto::codec::HelloReply
+impl core::clone::Clone for summoner_proto::codec::IncompleteTake
 impl core::clone::Clone for summoner_proto::codec::LatencyChanged
 impl core::clone::Clone for summoner_proto::codec::Log
 impl core::clone::Clone for summoner_proto::codec::LogSet
@@ -109,6 +112,7 @@ impl core::clone::Clone for summoner_proto::codec::ParamListReply
 impl core::clone::Clone for summoner_proto::codec::ParamSet
 impl core::clone::Clone for summoner_proto::codec::ParamSetReply
 impl core::clone::Clone for summoner_proto::codec::ProtoError
+impl core::clone::Clone for summoner_proto::codec::RenderVerdict
 impl core::clone::Clone for summoner_proto::codec::Role
 impl core::clone::Clone for summoner_proto::codec::Scan
 impl core::clone::Clone for summoner_proto::codec::ScanFailure
@@ -158,8 +162,12 @@ impl core::clone::TrivialClone for summoner_proto::codec::AppliedKind
 impl core::clone::TrivialClone for summoner_proto::codec::CorrRefused
 impl core::clone::TrivialClone for summoner_proto::codec::Direction
 impl core::clone::TrivialClone for summoner_proto::codec::EditorWindow
+impl core::clone::TrivialClone for summoner_proto::codec::FinalizeRender
+impl core::clone::TrivialClone for summoner_proto::codec::FinalizedRender
 impl core::clone::TrivialClone for summoner_proto::codec::Header
+impl core::clone::TrivialClone for summoner_proto::codec::IncompleteTake
 impl core::clone::TrivialClone for summoner_proto::codec::OsCode
+impl core::clone::TrivialClone for summoner_proto::codec::RenderVerdict
 impl core::clone::TrivialClone for summoner_proto::codec::Role
 impl core::clone::TrivialClone for summoner_proto::codec::ScanFormat
 impl core::clone::TrivialClone for summoner_proto::codec::StateMode
@@ -180,13 +188,17 @@ impl core::cmp::Eq for summoner_proto::codec::CorrRead
 impl core::cmp::Eq for summoner_proto::codec::CorrRefused
 impl core::cmp::Eq for summoner_proto::codec::Direction
 impl core::cmp::Eq for summoner_proto::codec::EditorWindow
+impl core::cmp::Eq for summoner_proto::codec::FinalizeRender
+impl core::cmp::Eq for summoner_proto::codec::FinalizedRender
 impl core::cmp::Eq for summoner_proto::codec::Frame
 impl core::cmp::Eq for summoner_proto::codec::GenEntry
 impl core::cmp::Eq for summoner_proto::codec::Header
+impl core::cmp::Eq for summoner_proto::codec::IncompleteTake
 impl core::cmp::Eq for summoner_proto::codec::LogSet
 impl core::cmp::Eq for summoner_proto::codec::LogSetReply
 impl core::cmp::Eq for summoner_proto::codec::OsCode
 impl core::cmp::Eq for summoner_proto::codec::ProtoError
+impl core::cmp::Eq for summoner_proto::codec::RenderVerdict
 impl core::cmp::Eq for summoner_proto::codec::Role
 impl core::cmp::Eq for summoner_proto::codec::Scan
 impl core::cmp::Eq for summoner_proto::codec::ScanFailure
@@ -237,12 +249,15 @@ impl core::cmp::PartialEq for summoner_proto::codec::EditorOpened
 impl core::cmp::PartialEq for summoner_proto::codec::EditorRef
 impl core::cmp::PartialEq for summoner_proto::codec::EditorWindow
 impl core::cmp::PartialEq for summoner_proto::codec::ErrorReply
+impl core::cmp::PartialEq for summoner_proto::codec::FinalizeRender
+impl core::cmp::PartialEq for summoner_proto::codec::FinalizedRender
 impl core::cmp::PartialEq for summoner_proto::codec::Frame
 impl core::cmp::PartialEq for summoner_proto::codec::GenEntry
 impl core::cmp::PartialEq for summoner_proto::codec::Generations
 impl core::cmp::PartialEq for summoner_proto::codec::Header
 impl core::cmp::PartialEq for summoner_proto::codec::Hello
 impl core::cmp::PartialEq for summoner_proto::codec::HelloReply
+impl core::cmp::PartialEq for summoner_proto::codec::IncompleteTake
 impl core::cmp::PartialEq for summoner_proto::codec::LatencyChanged
 impl core::cmp::PartialEq for summoner_proto::codec::Log
 impl core::cmp::PartialEq for summoner_proto::codec::LogSet
@@ -254,6 +269,7 @@ impl core::cmp::PartialEq for summoner_proto::codec::ParamListReply
 impl core::cmp::PartialEq for summoner_proto::codec::ParamSet
 impl core::cmp::PartialEq for summoner_proto::codec::ParamSetReply
 impl core::cmp::PartialEq for summoner_proto::codec::ProtoError
+impl core::cmp::PartialEq for summoner_proto::codec::RenderVerdict
 impl core::cmp::PartialEq for summoner_proto::codec::Role
 impl core::cmp::PartialEq for summoner_proto::codec::Scan
 impl core::cmp::PartialEq for summoner_proto::codec::ScanFailure
@@ -352,12 +368,15 @@ impl core::fmt::Debug for summoner_proto::codec::EditorOpened
 impl core::fmt::Debug for summoner_proto::codec::EditorRef
 impl core::fmt::Debug for summoner_proto::codec::EditorWindow
 impl core::fmt::Debug for summoner_proto::codec::ErrorReply
+impl core::fmt::Debug for summoner_proto::codec::FinalizeRender
+impl core::fmt::Debug for summoner_proto::codec::FinalizedRender
 impl core::fmt::Debug for summoner_proto::codec::Frame
 impl core::fmt::Debug for summoner_proto::codec::GenEntry
 impl core::fmt::Debug for summoner_proto::codec::Generations
 impl core::fmt::Debug for summoner_proto::codec::Header
 impl core::fmt::Debug for summoner_proto::codec::Hello
 impl core::fmt::Debug for summoner_proto::codec::HelloReply
+impl core::fmt::Debug for summoner_proto::codec::IncompleteTake
 impl core::fmt::Debug for summoner_proto::codec::LatencyChanged
 impl core::fmt::Debug for summoner_proto::codec::Log
 impl core::fmt::Debug for summoner_proto::codec::LogSet
@@ -369,6 +388,7 @@ impl core::fmt::Debug for summoner_proto::codec::ParamListReply
 impl core::fmt::Debug for summoner_proto::codec::ParamSet
 impl core::fmt::Debug for summoner_proto::codec::ParamSetReply
 impl core::fmt::Debug for summoner_proto::codec::ProtoError
+impl core::fmt::Debug for summoner_proto::codec::RenderVerdict
 impl core::fmt::Debug for summoner_proto::codec::Role
 impl core::fmt::Debug for summoner_proto::codec::Scan
 impl core::fmt::Debug for summoner_proto::codec::ScanFailure
@@ -428,8 +448,12 @@ impl core::marker::Copy for summoner_proto::codec::AppliedKind
 impl core::marker::Copy for summoner_proto::codec::CorrRefused
 impl core::marker::Copy for summoner_proto::codec::Direction
 impl core::marker::Copy for summoner_proto::codec::EditorWindow
+impl core::marker::Copy for summoner_proto::codec::FinalizeRender
+impl core::marker::Copy for summoner_proto::codec::FinalizedRender
 impl core::marker::Copy for summoner_proto::codec::Header
+impl core::marker::Copy for summoner_proto::codec::IncompleteTake
 impl core::marker::Copy for summoner_proto::codec::OsCode
+impl core::marker::Copy for summoner_proto::codec::RenderVerdict
 impl core::marker::Copy for summoner_proto::codec::Role
 impl core::marker::Copy for summoner_proto::codec::ScanFormat
 impl core::marker::Copy for summoner_proto::codec::StateMode
@@ -461,12 +485,15 @@ impl core::marker::Send for summoner_proto::codec::EditorOpened
 impl core::marker::Send for summoner_proto::codec::EditorRef
 impl core::marker::Send for summoner_proto::codec::EditorWindow
 impl core::marker::Send for summoner_proto::codec::ErrorReply
+impl core::marker::Send for summoner_proto::codec::FinalizeRender
+impl core::marker::Send for summoner_proto::codec::FinalizedRender
 impl core::marker::Send for summoner_proto::codec::Frame
 impl core::marker::Send for summoner_proto::codec::GenEntry
 impl core::marker::Send for summoner_proto::codec::Generations
 impl core::marker::Send for summoner_proto::codec::Header
 impl core::marker::Send for summoner_proto::codec::Hello
 impl core::marker::Send for summoner_proto::codec::HelloReply
+impl core::marker::Send for summoner_proto::codec::IncompleteTake
 impl core::marker::Send for summoner_proto::codec::LatencyChanged
 impl core::marker::Send for summoner_proto::codec::Log
 impl core::marker::Send for summoner_proto::codec::LogSet
@@ -478,6 +505,7 @@ impl core::marker::Send for summoner_proto::codec::ParamListReply
 impl core::marker::Send for summoner_proto::codec::ParamSet
 impl core::marker::Send for summoner_proto::codec::ParamSetReply
 impl core::marker::Send for summoner_proto::codec::ProtoError
+impl core::marker::Send for summoner_proto::codec::RenderVerdict
 impl core::marker::Send for summoner_proto::codec::Role
 impl core::marker::Send for summoner_proto::codec::Scan
 impl core::marker::Send for summoner_proto::codec::ScanFailure
@@ -539,12 +567,15 @@ impl core::marker::Sync for summoner_proto::codec::EditorOpened
 impl core::marker::Sync for summoner_proto::codec::EditorRef
 impl core::marker::Sync for summoner_proto::codec::EditorWindow
 impl core::marker::Sync for summoner_proto::codec::ErrorReply
+impl core::marker::Sync for summoner_proto::codec::FinalizeRender
+impl core::marker::Sync for summoner_proto::codec::FinalizedRender
 impl core::marker::Sync for summoner_proto::codec::Frame
 impl core::marker::Sync for summoner_proto::codec::GenEntry
 impl core::marker::Sync for summoner_proto::codec::Generations
 impl core::marker::Sync for summoner_proto::codec::Header
 impl core::marker::Sync for summoner_proto::codec::Hello
 impl core::marker::Sync for summoner_proto::codec::HelloReply
+impl core::marker::Sync for summoner_proto::codec::IncompleteTake
 impl core::marker::Sync for summoner_proto::codec::LatencyChanged
 impl core::marker::Sync for summoner_proto::codec::Log
 impl core::marker::Sync for summoner_proto::codec::LogSet
@@ -556,6 +587,7 @@ impl core::marker::Sync for summoner_proto::codec::ParamListReply
 impl core::marker::Sync for summoner_proto::codec::ParamSet
 impl core::marker::Sync for summoner_proto::codec::ParamSetReply
 impl core::marker::Sync for summoner_proto::codec::ProtoError
+impl core::marker::Sync for summoner_proto::codec::RenderVerdict
 impl core::marker::Sync for summoner_proto::codec::Role
 impl core::marker::Sync for summoner_proto::codec::Scan
 impl core::marker::Sync for summoner_proto::codec::ScanFailure
@@ -612,10 +644,13 @@ impl serde_core::ser::Serialize for summoner_proto::codec::EditorOpened
 impl serde_core::ser::Serialize for summoner_proto::codec::EditorRef
 impl serde_core::ser::Serialize for summoner_proto::codec::EditorWindow
 impl serde_core::ser::Serialize for summoner_proto::codec::ErrorReply
+impl serde_core::ser::Serialize for summoner_proto::codec::FinalizeRender
+impl serde_core::ser::Serialize for summoner_proto::codec::FinalizedRender
 impl serde_core::ser::Serialize for summoner_proto::codec::GenEntry
 impl serde_core::ser::Serialize for summoner_proto::codec::Generations
 impl serde_core::ser::Serialize for summoner_proto::codec::Hello
 impl serde_core::ser::Serialize for summoner_proto::codec::HelloReply
+impl serde_core::ser::Serialize for summoner_proto::codec::IncompleteTake
 impl serde_core::ser::Serialize for summoner_proto::codec::LatencyChanged
 impl serde_core::ser::Serialize for summoner_proto::codec::Log
 impl serde_core::ser::Serialize for summoner_proto::codec::LogSet
@@ -626,6 +661,7 @@ impl serde_core::ser::Serialize for summoner_proto::codec::ParamList
 impl serde_core::ser::Serialize for summoner_proto::codec::ParamListReply
 impl serde_core::ser::Serialize for summoner_proto::codec::ParamSet
 impl serde_core::ser::Serialize for summoner_proto::codec::ParamSetReply
+impl serde_core::ser::Serialize for summoner_proto::codec::RenderVerdict
 impl serde_core::ser::Serialize for summoner_proto::codec::Role
 impl serde_core::ser::Serialize for summoner_proto::codec::Scan
 impl serde_core::ser::Serialize for summoner_proto::codec::ScanFailure
@@ -670,10 +706,13 @@ impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::EditorOpen
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::EditorRef where summoner_proto::codec::EditorRef: core::default::Default
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::EditorWindow
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::ErrorReply where summoner_proto::codec::ErrorReply: core::default::Default
+impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::FinalizeRender
+impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::FinalizedRender
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::GenEntry where summoner_proto::codec::GenEntry: core::default::Default
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::Generations where summoner_proto::codec::Generations: core::default::Default
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::Hello where summoner_proto::codec::Hello: core::default::Default
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::HelloReply where summoner_proto::codec::HelloReply: core::default::Default
+impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::IncompleteTake
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::LatencyChanged where summoner_proto::codec::LatencyChanged: core::default::Default
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::Log where summoner_proto::codec::Log: core::default::Default
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::LogSet
@@ -684,6 +723,7 @@ impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::ParamList 
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::ParamListReply where summoner_proto::codec::ParamListReply: core::default::Default
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::ParamSet
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::ParamSetReply where summoner_proto::codec::ParamSetReply: core::default::Default
+impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::RenderVerdict
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::Role
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::Scan
 impl<'de> serde_core::de::Deserialize<'de> for summoner_proto::codec::ScanFailure
@@ -736,6 +776,7 @@ pub const summoner_proto::codec::form_b::MAX_DESCRIPTION_LINE: usize = MAX_META
 pub const summoner_proto::codec::form_b::MAX_FAULT_TEXT: usize = 256
 pub const summoner_proto::codec::form_b::MAX_SCAN_DESCRIPTIONS: usize = 16_384
 pub const summoner_proto::codec::form_b::SCAN_DESCRIPTIONS_BLOB: u32 = 1
+pub const summoner_proto::codec::kind::CHAIN_FINALIZE_RENDER: u16 = 36
 pub const summoner_proto::codec::kind::CHAIN_LOAD: u16 = 16
 pub const summoner_proto::codec::kind::CHAIN_LOADED: u16 = 48
 pub const summoner_proto::codec::kind::CHAIN_PARK: u16 = 19
@@ -915,6 +956,8 @@ pub const summoner_proto::state_blob::PRESENT_CONTROLLER: u8 = _
 pub const summoner_proto::state_blob::VERSION: u8 = 1
 pub enum summoner_proto::codec::CorrRead
 pub enum summoner_proto::codec::Direction
+pub enum summoner_proto::codec::IncompleteTake
+pub enum summoner_proto::codec::RenderVerdict
 pub enum summoner_proto::codec::ScannedFrame
 pub enum summoner_proto::codec::ScannedLine
 pub enum summoner_proto::codec::form_b::ScannedFrame
@@ -967,6 +1010,10 @@ pub field summoner_proto::codec::EditorRef::guard_reset: bool
 pub field summoner_proto::codec::EditorRef::slot: core::option::Option<u32>
 pub field summoner_proto::codec::ErrorReply::code: i32
 pub field summoner_proto::codec::ErrorReply::message: alloc::string::String
+pub field summoner_proto::codec::FinalizeRender::chain_key: u64
+pub field summoner_proto::codec::FinalizeRender::last_ack: u64
+pub field summoner_proto::codec::FinalizedRender::pass: summoner_proto::codec::FinalizeRender
+pub field summoner_proto::codec::FinalizedRender::verdict: summoner_proto::codec::RenderVerdict
 pub field summoner_proto::codec::FormBMeta::description_count: u64
 pub field summoner_proto::codec::FormBMeta::format: summoner_proto::codec::ScanFormat
 pub field summoner_proto::codec::FormBMeta::outcome: summoner_proto::codec::ScannedOutcome
@@ -988,6 +1035,7 @@ pub field summoner_proto::codec::Header::meta_len: u32
 pub field summoner_proto::codec::Hello::child_id: alloc::string::String
 pub field summoner_proto::codec::Hello::fds: u32
 pub field summoner_proto::codec::HelloReply::child_id: alloc::string::String
+pub field summoner_proto::codec::HelloReply::finalize_render: bool
 pub field summoner_proto::codec::HelloReply::formats: alloc::vec::Vec<alloc::string::String>
 pub field summoner_proto::codec::HelloReply::host: alloc::string::String
 pub field summoner_proto::codec::HelloReply::mach_slot0: bool
@@ -1038,6 +1086,8 @@ pub field summoner_proto::codec::ProtoError::FrameLen::frame_len: u32
 pub field summoner_proto::codec::ProtoError::FrameLen::meta: u32
 pub field summoner_proto::codec::ProtoError::NotAdmitted::blob_len: u32
 pub field summoner_proto::codec::ProtoError::NotAdmitted::kind: u16
+pub field summoner_proto::codec::RenderVerdict::Incomplete::reason: summoner_proto::codec::IncompleteTake
+pub field summoner_proto::codec::RenderVerdict::Incomplete::slot: u32
 pub field summoner_proto::codec::ScanFailure::Other::reason: alloc::string::String
 pub field summoner_proto::codec::ScanVerdict::Crashed::exit_code: core::option::Option<i32>
 pub field summoner_proto::codec::ScanVerdict::Crashed::os_code: core::option::Option<summoner_proto::codec::OsCode>
@@ -1384,6 +1434,8 @@ pub mod summoner_proto::state_blob
 pub static summoner_proto::log_vocab::EVENTS: [runecraft_contracts::log::Event; 2]
 pub static summoner_proto::log_vocab::HOST_VOCAB: runecraft_contracts::log::Vocab
 pub struct summoner_proto::codec::Decoder {private fields}
+pub struct summoner_proto::codec::FinalizeRender
+pub struct summoner_proto::codec::FinalizedRender
 pub struct summoner_proto::codec::Frame
 pub struct summoner_proto::codec::Header
 pub struct summoner_proto::codec::PluginRef(_);
@@ -1436,6 +1488,9 @@ pub variant summoner_proto::codec::CorrRefused::TooLong
 pub variant summoner_proto::codec::Direction::ToChild
 pub variant summoner_proto::codec::Direction::ToHost
 pub variant summoner_proto::codec::EditorWindow::Hwnd(u64)
+pub variant summoner_proto::codec::IncompleteTake::Abandoned
+pub variant summoner_proto::codec::IncompleteTake::Forced
+pub variant summoner_proto::codec::IncompleteTake::Pending
 pub variant summoner_proto::codec::LineFault::Description(alloc::string::String)
 pub variant summoner_proto::codec::LineFault::NonCanonical {}
 pub variant summoner_proto::codec::LineFault::NotAnObject
@@ -1456,6 +1511,10 @@ pub variant summoner_proto::codec::ProtoError::FrameLen {}
 pub variant summoner_proto::codec::ProtoError::MetaTooLong(u32)
 pub variant summoner_proto::codec::ProtoError::NotAdmitted {}
 pub variant summoner_proto::codec::ProtoError::UnknownKind(u16)
+pub variant summoner_proto::codec::RenderVerdict::Clean
+pub variant summoner_proto::codec::RenderVerdict::Incomplete {}
+pub variant summoner_proto::codec::RenderVerdict::WrongAck
+pub variant summoner_proto::codec::RenderVerdict::WrongChain
 pub variant summoner_proto::codec::Role::Live
 pub variant summoner_proto::codec::Role::Render
 pub variant summoner_proto::codec::ScanClass::Au(summoner_proto::plugin::AuClass)

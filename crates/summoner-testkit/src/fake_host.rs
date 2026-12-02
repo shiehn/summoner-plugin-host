@@ -56,6 +56,10 @@
 //!   `freshdelay=<n>` (each fresh prepare adds n frames to the slot's delay, its latency: a plugin whose latency
 //!   moves on a re-prepare) and `crash-fresh=1` (the child dies inside the fresh prepare); `skip-after=<n>`
 //!   (from the instance's block n of its life on, every block acked `ST_SKIPPED` with silence);
+//! - `render-abandon=<n>` / `render-forced=<n>`: on a render set only, once, when the instance processes its block n
+//!   of its life (0: the first), the message thread sends that slot's `slot.reactivated` with `abandoned: true,
+//!   forced_take: false` (a take given up at the render horizon) or, for `render-forced`, `forced_take: true` (an
+//!   older child's forced take); the slot keeps processing. A render must fail on it, never write the bounce;
 //! - *(protocol 3.9)* `notices=<code>,…` (the slot's `SlotInfo.notices` at `chain.loaded`) and
 //!   `prepnotices=<code>,…` (gained at `chain.prepare`: `chain.prepared`'s notices report each slot's whole set);
 //!
@@ -575,6 +579,18 @@ struct Plugin {
     /// `skip-after="<n>"`: from the instance's block n of its life on (0: the first), every block is acked
     /// `ST_SKIPPED` with silence, as a chain the host could not process: a render must fail, never write the silence.
     skip_after: Option<u64>,
+    /// `render-abandon="<n>"` / `render-forced="<n>"`: the block of the instance's life at which a render set reports
+    /// the slot's take incomplete, and whether as forced (else abandoned). Once per instance.
+    render_take: Option<(u64, bool)>,
+    /// The chain thread reached `render_take`'s block: the message thread sends the report (one-shot).
+    render_take_due: AtomicBool,
+    render_take_armed: AtomicBool,
+    render_finalize_only: bool,
+    finalize_wrong_ack: bool,
+    finalize_no_reply: bool,
+    /// `finalize-pending="1"`: `chain.finalizeRender` answers this slot's take `Incomplete {Pending}` (a restart on the
+    /// pass's last block that needs another block), whatever the pass.
+    finalize_pending: bool,
     /// *(protocol 3.9)* `notices="<code>,<code>"`: the slot's notices at `chain.loaded` (`SlotInfo.notices`).
     notices: Vec<String>,
     /// `prepnotices` is the complete prepare set (default: load set), never a union.
@@ -659,6 +675,7 @@ struct Chain {
     geometry: Geometry,
     rate: f64,
     region: Arc<Region>,
+    render_ack_floor: u64,
     plugins: Vec<Arc<Plugin>>,
     parked: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -678,6 +695,7 @@ struct Shared {
     /// The protocol this incarnation's `hello` reply said (3.3 and later send
     /// `state.applied.childGeneration` and may answer `state.get` `tooLarge`).
     said: std::sync::atomic::AtomicU32,
+    render_take_assigned: AtomicBool,
 }
 
 /// `--frames <path>`, a test-only surface (as `--turns`): one line per frame this child receives, `<pid> recv <kind>`,
@@ -860,6 +878,7 @@ enum Op {
     Prepare(u64),
     /// (protocol 3.8): a render set's slots released and prepared again.
     PrepareFresh(u64),
+    FinalizeRender(u64, codec::FinalizeRender),
     SetState(codec::StateSet, Vec<u8>),
     GetState(u64, codec::StateGet),
     EditorOpen(codec::EditorRef),
@@ -1070,6 +1089,7 @@ pub fn main() {
         turns: opts.turns.as_deref().map(TurnLog::open),
         frames: opts.frames.as_deref().map(FrameLog::open),
         said: std::sync::atomic::AtomicU32::new(0),
+        render_take_assigned: AtomicBool::new(false),
     });
     // The orphan watch: the parent gone means exit (today's NOTE_EXIT; a 100 ms poll here).
     watch_parent(parent);
@@ -1312,6 +1332,8 @@ fn reader_thread(
                                 msg.mach_slot0 = b;
                                 msg.wired_bytes = wired_bytes;
                                 msg.unwired_bytes = unwired_bytes;
+                                msg.finalize_render = sh.opts.hello_protocol.is_none()
+                                    && !matches!(script, HelloScript::Protocol(_));
                                 msg
                             },
                             &[],
@@ -1424,6 +1446,11 @@ fn reader_thread(
                     reply(&w, f.header.kind, id, &empty(), &[]);
                     let m: codec::ChainRef = f.meta_as().unwrap_or_default();
                     enqueue(&sh, &ops, Op::PrepareFresh(m.chain_key));
+                }
+                kind::CHAIN_FINALIZE_RENDER => {
+                    if let Ok(pass) = f.meta_as::<codec::FinalizeRender>() {
+                        enqueue(&sh, &ops, Op::FinalizeRender(id, pass));
+                    }
                 }
                 kind::CHAIN_UNLOAD | kind::CHAIN_PREPARE => {
                     reply(&w, f.header.kind, id, &empty(), &[]);
@@ -1625,6 +1652,19 @@ fn load(sh: &Arc<Shared>, w: &Writer, key: u64, m: codec::ChainLoad, fd: OwnedFd
     let mut latency = 0u32;
     for (i, s) in m.slots.iter().enumerate() {
         let x = &s.plugin;
+        let render_take = attr(x, "render-abandon")
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|n| (n, false))
+            .or_else(|| {
+                attr(x, "render-forced")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .map(|n| (n, true))
+            })
+            .filter(|_| {
+                render
+                    && (attr(x, "render-take-once").is_none()
+                        || !sh.render_take_assigned.swap(true, Ordering::Relaxed))
+            });
         let name = attr(x, "name").unwrap_or_else(|| format!("fake{i}"));
         status(sh, OP_LOAD, key, i as u32, &name);
         if attr(x, "crash-load").is_some() {
@@ -1728,6 +1768,13 @@ fn load(sh: &Arc<Shared>, w: &Writer, key: u64, m: codec::ChainLoad, fd: OwnedFd
             fresh_gate: attr(x, "fresh-gate"),
             fail_fresh_after: attr(x, "fail-fresh-after").and_then(|v| v.parse().ok()),
             skip_after: attr(x, "skip-after").and_then(|v| v.parse::<u64>().ok()),
+            render_take,
+            render_take_due: AtomicBool::new(false),
+            render_take_armed: AtomicBool::new(true),
+            render_finalize_only: attr(x, "render-finalize-only").is_some(),
+            finalize_wrong_ack: attr(x, "finalize-wrong-ack").is_some(),
+            finalize_no_reply: attr(x, "finalize-no-reply").is_some(),
+            finalize_pending: attr(x, "finalize-pending").is_some(),
             blocks_seen: AtomicU64::new(0),
             feedback: attr(x, "feedback")
                 .and_then(|v| v.parse::<f32>().ok())
@@ -1841,6 +1888,7 @@ fn load(sh: &Arc<Shared>, w: &Writer, key: u64, m: codec::ChainLoad, fd: OwnedFd
             geometry: geo,
             rate: m.rate,
             region,
+            render_ack_floor: 0,
             plugins,
             parked,
             stop,
@@ -1883,6 +1931,7 @@ fn message_thread(ops: Receiver<Op>, w: Writer, sh: Arc<Shared>, own: Option<Arc
     // The "user" closes each slot's window once (its first open), so a test can re-open it and keep it.
     let mut user_closed: std::collections::BTreeSet<(u64, u32)> = std::collections::BTreeSet::new();
     loop {
+        render_takes(&sh, &w);
         let now = Instant::now();
         user_close.retain(|&(key, slot, at)| {
             if at > now {
@@ -1989,6 +2038,45 @@ fn message_thread(ops: Receiver<Op>, w: Writer, sh: Arc<Shared>, own: Option<Arc
                         codec::ChainPrepared::new(key, true, pair, pair.map(|_| 0), slot_notices);
                     event(&w, kind::CHAIN_PREPARED, &m, &[]);
                 }
+                Op::FinalizeRender(id, pass) => {
+                    if let Some(l) = &sh.frames {
+                        l.line(&format!("finalize render ack {}", pass.last_ack));
+                    }
+                    let (wrong_ack, no_reply, pending) = sh
+                        .chains
+                        .lock()
+                        .unwrap()
+                        .get(&pass.chain_key)
+                        .map(|c| {
+                            (
+                                c.plugins.iter().any(|p| p.finalize_wrong_ack),
+                                c.plugins.iter().any(|p| p.finalize_no_reply),
+                                c.plugins.iter().position(|p| p.finalize_pending),
+                            )
+                        })
+                        .unwrap_or_default();
+                    if no_reply {
+                        continue;
+                    }
+                    let verdict = match pending {
+                        Some(slot) => codec::RenderVerdict::Incomplete {
+                            slot: slot as u32,
+                            reason: codec::IncompleteTake::Pending,
+                        },
+                        None => finalize_render(&sh, pass),
+                    };
+                    let mut pass = pass;
+                    if wrong_ack {
+                        pass.last_ack = pass.last_ack.saturating_sub(1);
+                    }
+                    reply(
+                        &w,
+                        kind::CHAIN_FINALIZE_RENDER,
+                        id,
+                        &codec::FinalizedRender { pass, verdict },
+                        &[],
+                    );
+                }
                 Op::PrepareFresh(key) => {
                     // as the plugin-host child's prepare on a render set: every slot's processor released and made
                     // again on the kept plugin (its DSP state, the echo's tail and the held notes, from zero; its
@@ -2041,6 +2129,9 @@ fn message_thread(ops: Receiver<Op>, w: Writer, sh: Arc<Shared>, own: Option<Arc
                                 }
                             }
                             m.ok = ok;
+                            if ok && let Some(c) = sh.chains.lock().unwrap().get_mut(&key) {
+                                c.render_ack_floor = c.region.ack().load(Ordering::Acquire);
+                            }
                             if ok
                                 && sh.said.load(Ordering::SeqCst) >= (3 << 16 | 10)
                                 && !plugins.iter().any(|p| p.omit_fresh_notices)
@@ -2578,7 +2669,8 @@ fn framed_state(p: &Plugin) -> Vec<u8> {
 /// one: a non-blocking attempt per turn (force past the take's bound, then `take()`: `OUT` plus `try_lock`), until it
 /// succeeds (the cycle runs, `slot.reactivated {takeGivenUp}`) or `TAKE_HORIZON` (5 s from its announce) passes
 /// (`slot.reactivated {abandoned}`: the host application quarantines the slot). So a turn waits at most 2 s, whatever the number
-/// of slots, and no slot stays out of its cell silently.
+/// of slots, and no slot stays out of its cell silently. A render set's take is never forced
+/// (`handover::force_bound`): it waits for the chain's drain until `TAKE_HORIZON_RENDER`, then abandons.
 fn reactivations(sh: &Arc<Shared>, w: &Writer) {
     type Snapshot = (u64, codec::Role, Geometry, f64, Vec<Arc<Plugin>>);
     let chains: Vec<Snapshot> = sh
@@ -2617,7 +2709,9 @@ fn reactivations(sh: &Arc<Shared>, w: &Writer) {
     });
     let mut announced: Vec<String> = Vec::new();
     for (key, role, geo, rate, plugins) in chains {
-        let bound = handover::take_bound(geo.max_frames, rate);
+        // A render set's take is never forced (`handover::force_bound`): it waits for the chain's drain, up to the
+        // render horizon, then abandons.
+        let force = handover::force_bound(geo.max_frames, rate, role == codec::Role::Render);
         let horizon = handover::take_horizon(role == codec::Role::Render);
         for (i, p) in plugins.iter().enumerate() {
             if p.quarantined {
@@ -2645,7 +2739,7 @@ fn reactivations(sh: &Arc<Shared>, w: &Writer) {
                 if turn.may_wait() {
                     status(sh, OP_PREPARE, key, i as u32, &p.name);
                     let r = p.cell.take_blocking(
-                        bound,
+                        force.unwrap_or(Duration::MAX),
                         Duration::from_millis(1),
                         handover::TAKE_GIVE_UP,
                     );
@@ -2673,7 +2767,9 @@ fn reactivations(sh: &Arc<Shared>, w: &Writer) {
                 *pend = Some(pt);
             }
             let Some(mut pt) = *pend else { continue };
-            let attempt = p.cell.try_take(pt.announced.elapsed() >= bound);
+            let attempt = p
+                .cell
+                .try_take(force.is_some_and(|b| pt.announced.elapsed() >= b));
             pt.forced |= attempt.forced;
             turn.record_waits(attempt.waits);
             match attempt.guard {
@@ -2789,6 +2885,73 @@ fn cycle(
             &[],
         );
     }
+}
+
+/// `render-abandon` / `render-forced` (the module docs): every due report, sent as the child reports a take that did
+/// not complete inside a render (no cycle runs; the slot keeps processing).
+fn render_takes(sh: &Shared, w: &Writer) {
+    let due: Vec<(u64, u32, bool, u32)> = sh
+        .chains
+        .lock()
+        .unwrap()
+        .values()
+        .flat_map(|c| {
+            c.plugins.iter().enumerate().filter_map(move |(i, p)| {
+                let (_, forced) = p.render_take?;
+                if p.render_finalize_only {
+                    return None;
+                }
+                p.render_take_due
+                    .swap(false, Ordering::SeqCst)
+                    .then(|| (c.key, i as u32, forced, p.latency.load(Ordering::SeqCst)))
+            })
+        })
+        .collect();
+    for (key, slot, forced, latency) in due {
+        let mut msg = codec::SlotReactivated::default();
+        msg.chain_key = key;
+        msg.slot = slot;
+        msg.flags = handover::K_LATENCY_CHANGED;
+        msg.latency = latency;
+        msg.forced_take = forced;
+        msg.abandoned = !forced;
+        event(w, kind::SLOT_REACTIVATED, &msg, &[]);
+    }
+}
+
+fn finalize_render(sh: &Shared, pass: codec::FinalizeRender) -> codec::RenderVerdict {
+    use codec::{IncompleteTake, RenderVerdict};
+    let chains = sh.chains.lock().unwrap();
+    let Some(c) = chains
+        .get(&pass.chain_key)
+        .filter(|c| c.role == codec::Role::Render)
+    else {
+        return RenderVerdict::WrongChain;
+    };
+    if pass.last_ack <= c.render_ack_floor
+        || c.region.ack().load(Ordering::Acquire) != pass.last_ack
+        || c.region.seq().load(Ordering::Acquire) != pass.last_ack
+    {
+        return RenderVerdict::WrongAck;
+    }
+    for (i, plugin) in c.plugins.iter().enumerate() {
+        if let Some((trigger, forced)) = plugin.render_take
+            && !plugin.render_take_armed.load(Ordering::Acquire)
+        {
+            if plugin.render_finalize_only && trigger.checked_add(1) != Some(pass.last_ack) {
+                return RenderVerdict::WrongAck;
+            }
+            return RenderVerdict::Incomplete {
+                slot: i as u32,
+                reason: if forced {
+                    IncompleteTake::Forced
+                } else {
+                    IncompleteTake::Abandoned
+                },
+            };
+        }
+    }
+    RenderVerdict::Clean
 }
 
 fn stop_chain(c: &mut Chain, sh: &Shared) -> Vec<u64> {
@@ -2962,6 +3125,13 @@ fn chain_thread(
                     let seen = p.blocks_seen.fetch_add(1, Ordering::Relaxed);
                     if p.skip_after.is_some_and(|n| seen >= n) {
                         skip = true;
+                    }
+                    // `render-abandon` / `render-forced`: the report is the message thread's (its next pass).
+                    if render
+                        && p.render_take.is_some_and(|(n, _)| seen >= n)
+                        && p.render_take_armed.swap(false, Ordering::SeqCst)
+                    {
+                        p.render_take_due.store(true, Ordering::SeqCst);
                     }
                 }
                 let flags = slot.u32(S_BLOCK_FLAGS).load(Ordering::Relaxed);

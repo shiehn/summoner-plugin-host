@@ -28,6 +28,7 @@ pub enum Op {
     Prepare(u64),
     /// Protocol 3.8: a render set's processors released and made again.
     PrepareFresh(u64),
+    FinalizeRender(u64, codec::FinalizeRender),
     SetState(codec::StateSet, Vec<u8>),
     GetState(u64, codec::StateGet),
     EditorOpen(codec::EditorRef),
@@ -234,7 +235,8 @@ fn poll_plugins(sh: &Shared) -> bool {
 /// `summoner_plugin::handover`):
 /// - a raised restart announces (`HOSTED -> DRAINING`); a word not `HOSTED` (a cycle still returning) keeps the flag;
 /// - the turn's one blocking take (`take_blocking`, at most `TAKE_GIVE_UP`) while `Turn::may_wait()`, else one
-///   `try_take` per turn (forcing past `take_bound`), until it succeeds or `take_horizon` passes (`abandoned`);
+///   `try_take` per turn (forcing past `force_bound`: `take_bound` on a live chain, never on a render set), until it
+///   succeeds or `take_horizon` passes (`abandoned`);
 /// - with the processor taken: the cycle ([`summoner_proc::Dsp::reactivate`], the SDK's), the give-back, then
 ///   `slot.reactivated` (the counts since the last one), before the latency check's `latency.changed`.
 ///
@@ -246,8 +248,18 @@ fn reactivation(sh: &Shared, c: &Chain, k: usize, turn: &mut handover::Turn) -> 
         return false; // not prepared: nothing to re-activate
     };
     let cell = &cells[k];
-    let bound = handover::take_bound(c.geo.max_frames, c.rate);
-    let horizon = handover::take_horizon(c.render);
+    // A render set's take is never forced (`handover::force_bound`): it waits for the chain's own drain, up to the
+    // render horizon, then abandons (never a forced take's drop to silence in a rendered file).
+    let force = handover::force_bound(c.geo.max_frames, c.rate, c.render);
+    #[allow(unused_mut)]
+    let mut horizon = handover::take_horizon(c.render);
+    #[cfg(feature = "test-hooks")]
+    if c.render {
+        let ms = TEST_RENDER_TAKE_HORIZON_MS.load(Ordering::Relaxed);
+        if ms > 0 {
+            horizon = Duration::from_millis(ms);
+        }
+    }
     let mut pend = s.pending.lock().unwrap();
     if pend.is_none() {
         if !s.restart_pending.swap(false, Ordering::SeqCst) {
@@ -263,7 +275,11 @@ fn reactivation(sh: &Shared, c: &Chain, k: usize, turn: &mut handover::Turn) -> 
         };
         if turn.may_wait() {
             sh.status(OP_PREPARE, c.key, k as u32, &s.name);
-            let r = cell.take_blocking(bound, Duration::from_millis(1), handover::TAKE_GIVE_UP);
+            let r = cell.take_blocking(
+                force.unwrap_or(Duration::MAX),
+                Duration::from_millis(1),
+                handover::TAKE_GIVE_UP,
+            );
             sh.clear_status();
             match r {
                 Ok(t) => {
@@ -289,7 +305,7 @@ fn reactivation(sh: &Shared, c: &Chain, k: usize, turn: &mut handover::Turn) -> 
         *pend = Some(pt);
     }
     let Some(mut pt) = *pend else { return false };
-    let attempt = cell.try_take(pt.announced.elapsed() >= bound);
+    let attempt = cell.try_take(force.is_some_and(|b| pt.announced.elapsed() >= b));
     pt.forced |= attempt.forced;
     turn.record_waits(attempt.waits);
     match attempt.guard {
@@ -319,6 +335,11 @@ fn reactivation(sh: &Shared, c: &Chain, k: usize, turn: &mut handover::Turn) -> 
 /// the give-back.
 #[cfg(feature = "test-hooks")]
 pub static TEST_CYCLE_HOLD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `--test-render-take-horizon-ms <ms>` (test-hooks): a render set's take horizon (0: `handover::take_horizon`).
+#[cfg(feature = "test-hooks")]
+pub static TEST_RENDER_TAKE_HORIZON_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// The cycle with the processor taken (no lock held but the cell's, which the chain thread only `try_lock`s), then
 /// the give-back and `slot.reactivated`.
@@ -389,6 +410,13 @@ fn reactivated(
     abandoned: bool,
 ) {
     let s = &c.slots[k];
+    if c.render && (forced || abandoned) {
+        s.render_failure.lock().unwrap().get_or_insert(if forced {
+            codec::IncompleteTake::Forced
+        } else {
+            codec::IncompleteTake::Abandoned
+        });
+    }
     let r = {
         let mut msg = codec::SlotReactivated::default();
         msg.chain_key = c.key;
@@ -608,6 +636,17 @@ pub fn message_thread(ops: Receiver<Posted>, sh: Arc<Shared>, own: Option<Arc<Ma
             }
             Op::Prepare(key) => prepare(&sh, key),
             Op::PrepareFresh(key) => prepare_fresh(&sh, key),
+            Op::FinalizeRender(id, pass) => {
+                let verdict = finalize_render(&sh, pass);
+                wire::answer_reply(
+                    &sh.w,
+                    kind::CHAIN_FINALIZE_RENDER,
+                    id,
+                    &codec::FinalizedRender { pass, verdict },
+                    &[],
+                    wire::op_corr().as_deref(),
+                );
+            }
             Op::SetState(m, blob) => set_state(&sh, m, &blob),
             Op::GetState(id, m) => get_state(&sh, id, m),
             Op::EditorOpen(m) => editor_open(&sh, &mut ui, m),
@@ -1194,6 +1233,7 @@ fn load(sh: &Shared, m: codec::ChainLoad, fd: OwnedFd, instance_given: bool) {
             host_set_waiting: AtomicBool::new(false),
             unapplied: crate::chain::RateLimit::default(),
             pending: Mutex::new(None),
+            render_failure: Mutex::new(None),
             enabled: AtomicBool::new(initially_enabled(i, d.enabled)),
             calls: AtomicU64::new(0),
             deliberate_epoch: AtomicU64::new(0),
@@ -1386,6 +1426,7 @@ fn rebuild(sh: &Shared, key: u64, c: &ChainArc) {
                 .map(|pl| handover::DelayLine::new(nbuf, pl.latency() as usize, mf)),
         );
         *s.pending.lock().unwrap() = None;
+        *s.render_failure.lock().unwrap() = None;
         s.restart_pending.store(false, Ordering::SeqCst);
         cells.push(SlotCell::new(d));
     }
@@ -1463,9 +1504,11 @@ fn prepare_fresh(sh: &Shared, key: u64) {
         Some(c) if !c.render => r.error = Some("not a render set".into()),
         Some(c) if !c.procs.lock().prepared => r.error = Some("not prepared".into()),
         Some(c) => {
+            let ack = c.region.ack().load(Ordering::Acquire);
             if !cfg!(mutant_prepare_fresh_keeps_processor) {
                 rebuild(sh, key, c);
             }
+            c.render_ack_floor.store(ack, Ordering::Relaxed);
             check_latency(sh, c);
             r.ok = true;
             r.latency = c.latency();
@@ -1482,6 +1525,56 @@ fn prepare_fresh(sh: &Shared, key: u64) {
         &[],
         wire::op_corr().as_deref(),
     );
+}
+
+fn finalize_render(sh: &Shared, pass: codec::FinalizeRender) -> codec::RenderVerdict {
+    use codec::{IncompleteTake, RenderVerdict};
+    let Some(c) = sh.chain(pass.chain_key).filter(|c| c.render) else {
+        return RenderVerdict::WrongChain;
+    };
+    let Some(cells) = c.cells.lock().unwrap().clone() else {
+        return RenderVerdict::WrongChain;
+    };
+    // The worker publishes ack after its DSP and restart writes. No later block may be
+    // posted until the host has received this reply.
+    if pass.last_ack <= c.render_ack_floor.load(Ordering::Relaxed)
+        || c.region.ack().load(Ordering::Acquire) != pass.last_ack
+        || c.region.seq().load(Ordering::Acquire) != pass.last_ack
+    {
+        return RenderVerdict::WrongAck;
+    }
+    for (k, s) in c.slots.iter().enumerate() {
+        if let Some(reason) = *s.render_failure.lock().unwrap() {
+            return RenderVerdict::Incomplete {
+                slot: k as u32,
+                reason,
+            };
+        }
+    }
+    // The restart notices, read here (never left to the message thread's next poll). `--cfg
+    // mutant_finalize_ignores_restarts` (never in a normal build) skips them:
+    // `a_restart_on_the_last_block_is_pending_at_the_final_verdict` must fail.
+    if cfg!(mutant_finalize_ignores_restarts) {
+        return RenderVerdict::Clean;
+    }
+    for (k, s) in c.slots.iter().enumerate() {
+        let Some(p) = &s.plugin else { continue };
+        match p.poll() {
+            Notice::Reactivate => s.restart_pending.store(true, Ordering::SeqCst),
+            Notice::Latency => check_latency(sh, &c),
+            _ => {}
+        }
+        if s.restart_pending.load(Ordering::SeqCst)
+            || s.pending.lock().unwrap().is_some()
+            || cells[k].state() != handover::HOSTED
+        {
+            return RenderVerdict::Incomplete {
+                slot: k as u32,
+                reason: IncompleteTake::Pending,
+            };
+        }
+    }
+    RenderVerdict::Clean
 }
 
 /// Complete snapshot of the plugins whose processors were just rebuilt, on the message thread.

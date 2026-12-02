@@ -25,6 +25,7 @@ impl core::clone::Clone for summoner::supervisor::ChildState
 impl core::clone::Clone for summoner::supervisor::Config
 impl core::clone::Clone for summoner::supervisor::DownReason
 impl core::clone::Clone for summoner::supervisor::Event
+impl core::clone::Clone for summoner::supervisor::FinalizeError
 impl core::clone::Clone for summoner::supervisor::Fresh
 impl core::clone::Clone for summoner::supervisor::LevelState
 impl core::clone::Clone for summoner::supervisor::Names
@@ -40,6 +41,7 @@ impl core::clone::TrivialClone for summoner::depth::DepthPolicy
 impl core::clone::TrivialClone for summoner::supervisor::ChildLogSet
 impl core::clone::TrivialClone for summoner::supervisor::ChildState
 impl core::clone::TrivialClone for summoner::supervisor::DownReason
+impl core::clone::TrivialClone for summoner::supervisor::FinalizeError
 impl core::clone::TrivialClone for summoner::supervisor::LevelState
 impl core::clone::TrivialClone for summoner::supervisor::Names
 impl core::clone::TrivialClone for summoner::supervisor::NoChildLog
@@ -50,6 +52,7 @@ impl core::cmp::Eq for summoner::depth::DepthChange
 impl core::cmp::Eq for summoner::supervisor::ChildLogSet
 impl core::cmp::Eq for summoner::supervisor::ChildState
 impl core::cmp::Eq for summoner::supervisor::DownReason
+impl core::cmp::Eq for summoner::supervisor::FinalizeError
 impl core::cmp::Eq for summoner::supervisor::Fresh
 impl core::cmp::Eq for summoner::supervisor::LevelState
 impl core::cmp::Eq for summoner::supervisor::Names
@@ -61,6 +64,7 @@ impl core::cmp::PartialEq for summoner::depth::DepthChange
 impl core::cmp::PartialEq for summoner::supervisor::ChildLogSet
 impl core::cmp::PartialEq for summoner::supervisor::ChildState
 impl core::cmp::PartialEq for summoner::supervisor::DownReason
+impl core::cmp::PartialEq for summoner::supervisor::FinalizeError
 impl core::cmp::PartialEq for summoner::supervisor::Fresh
 impl core::cmp::PartialEq for summoner::supervisor::LevelState
 impl core::cmp::PartialEq for summoner::supervisor::Names
@@ -89,6 +93,7 @@ impl core::fmt::Debug for summoner::supervisor::Config
 impl core::fmt::Debug for summoner::supervisor::ControlCounters
 impl core::fmt::Debug for summoner::supervisor::DownReason
 impl core::fmt::Debug for summoner::supervisor::Event
+impl core::fmt::Debug for summoner::supervisor::FinalizeError
 impl core::fmt::Debug for summoner::supervisor::Fresh
 impl core::fmt::Debug for summoner::supervisor::LevelState
 impl core::fmt::Debug for summoner::supervisor::Names
@@ -106,6 +111,7 @@ impl core::marker::Copy for summoner::depth::DepthPolicy
 impl core::marker::Copy for summoner::supervisor::ChildLogSet
 impl core::marker::Copy for summoner::supervisor::ChildState
 impl core::marker::Copy for summoner::supervisor::DownReason
+impl core::marker::Copy for summoner::supervisor::FinalizeError
 impl core::marker::Copy for summoner::supervisor::LevelState
 impl core::marker::Copy for summoner::supervisor::Names
 impl core::marker::Copy for summoner::supervisor::NoChildLog
@@ -127,6 +133,7 @@ impl core::marker::Send for summoner::supervisor::Config
 impl core::marker::Send for summoner::supervisor::ControlCounters
 impl core::marker::Send for summoner::supervisor::DownReason
 impl core::marker::Send for summoner::supervisor::Event
+impl core::marker::Send for summoner::supervisor::FinalizeError
 impl core::marker::Send for summoner::supervisor::Fresh
 impl core::marker::Send for summoner::supervisor::LevelState
 impl core::marker::Send for summoner::supervisor::Names
@@ -152,6 +159,7 @@ impl core::marker::Sync for summoner::supervisor::Config
 impl core::marker::Sync for summoner::supervisor::ControlCounters
 impl core::marker::Sync for summoner::supervisor::DownReason
 impl core::marker::Sync for summoner::supervisor::Event
+impl core::marker::Sync for summoner::supervisor::FinalizeError
 impl core::marker::Sync for summoner::supervisor::Fresh
 impl core::marker::Sync for summoner::supervisor::LevelState
 impl core::marker::Sync for summoner::supervisor::Names
@@ -189,6 +197,7 @@ pub const summoner::supervisor::READER_BLOB_BYTES: usize = _
 pub const summoner::supervisor::READER_FRAMES: usize = 256
 pub const summoner::supervisor::RELOAD_READ_DEADLINE: core::time::Duration = _
 pub enum summoner::supervisor::ChildLogSet
+pub enum summoner::supervisor::FinalizeError
 pub field summoner::depth::DepthPolicy::lower_bucket: usize
 pub field summoner::depth::DepthPolicy::lower_window: core::time::Duration
 pub field summoner::depth::DepthPolicy::min_interval: core::time::Duration
@@ -209,6 +218,11 @@ pub field summoner::supervisor::Command::EditorClose::slot: core::option::Option
 pub field summoner::supervisor::Command::EditorOpen::guard_reset: bool
 pub field summoner::supervisor::Command::EditorOpen::key: u64
 pub field summoner::supervisor::Command::EditorOpen::slot: u32
+pub field summoner::supervisor::Command::FinalizeRender::cancel: alloc::rcs::arc::Arc<core::sync::atomic::AtomicBool>
+pub field summoner::supervisor::Command::FinalizeRender::deadline: std::time::Instant
+pub field summoner::supervisor::Command::FinalizeRender::incarnation: u64
+pub field summoner::supervisor::Command::FinalizeRender::pass: summoner_proto::codec::FinalizeRender
+pub field summoner::supervisor::Command::FinalizeRender::reply: std::sync::mpsc::SyncSender<core::result::Result<summoner_proto::codec::RenderVerdict, summoner::supervisor::FinalizeError>>
 pub field summoner::supervisor::Command::GetState::key: u64
 pub field summoner::supervisor::Command::GetState::slot: u32
 pub field summoner::supervisor::Command::Load::key: u64
@@ -519,6 +533,7 @@ pub variant summoner::supervisor::Command::Barrier(std::sync::mpsc::SyncSender<(
 pub variant summoner::supervisor::Command::Boundary
 pub variant summoner::supervisor::Command::EditorClose {}
 pub variant summoner::supervisor::Command::EditorOpen {}
+pub variant summoner::supervisor::Command::FinalizeRender {}
 pub variant summoner::supervisor::Command::GetState {}
 pub variant summoner::supervisor::Command::Load {}
 pub variant summoner::supervisor::Command::ParamList {}
@@ -568,6 +583,8 @@ pub variant summoner::supervisor::Event::StateRefused {}
 pub variant summoner::supervisor::Event::StateTooLarge {}
 pub variant summoner::supervisor::Event::Unparked {}
 pub variant summoner::supervisor::Event::WorkgroupAttached {}
+pub variant summoner::supervisor::FinalizeError::Stale
+pub variant summoner::supervisor::FinalizeError::Unsupported
 pub variant summoner::supervisor::RoutePref::B
 pub variant summoner::supervisor::RoutePref::ForceA
 pub variant summoner::supervisor::StateSource::Child
