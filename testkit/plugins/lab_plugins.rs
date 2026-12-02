@@ -18,9 +18,14 @@ pub fn dir() -> PathBuf {
         // root always exists, so the path is plain even when the plugins are not built.
         _ => {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            root.canonicalize()
-                .unwrap_or(root)
-                .join("target.noindex/plugins")
+            let root = root.canonicalize().unwrap_or(root);
+            // Windows: without the `\?\` verbatim prefix `canonicalize` adds (the plugin gate takes plain paths).
+            #[cfg(windows)]
+            let root = match root.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+                Some(s) if !s.starts_with(r"UNC\") => PathBuf::from(s),
+                _ => root,
+            };
+            root.join("target.noindex/plugins")
         }
     }
 }

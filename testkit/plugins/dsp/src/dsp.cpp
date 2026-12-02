@@ -12,8 +12,14 @@
 #include <stdexcept>
 #include <thread>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <signal.h>
 #include <unistd.h>
+#endif
 
 namespace sas::lab {
 namespace {
@@ -85,15 +91,30 @@ private:
 
 }  // namespace
 
+namespace {
+
+// A quiet death: ended at once, no handler runs (unix SIGKILL; Windows the process terminated with 9, as the host's
+// own lab deaths end there).
+[[noreturn]] void quietDeath() {
+#if defined(_WIN32)
+    ::TerminateProcess(::GetCurrentProcess(), 9);
+#else
+    ::kill(::getpid(), SIGKILL);
+#endif
+    std::abort();
+}
+
+}  // namespace
+
 void labAbort() {
     if (quietDeaths())
-        ::kill(::getpid(), SIGKILL);
+        quietDeath();
     std::abort();
 }
 
 void labSegv() {
     if (quietDeaths())
-        ::kill(::getpid(), SIGKILL);
+        quietDeath();
     segv();
 }
 

@@ -356,6 +356,11 @@ pub fn current_log(dir: &Path) -> PathBuf {
     }
 }
 
+/// Whether the child runs under the lab's recorders (the file-access and service-lookup interposers, injected through
+/// the macOS loader's `DYLD_INSERT_LIBRARIES`): macOS only. Elsewhere the child runs without them, and the checks that
+/// read their logs have nothing to read (they say so); what the recorders prove is the macOS child's.
+pub const RECORDERS: bool = cfg!(target_os = "macos");
+
 pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -443,8 +448,12 @@ impl Rig {
         let fswatch = lab_plugins::dir().join("libsummoner_lab_fswatch.dylib");
         let lookwatch = lab_plugins::dir().join("libsummoner_lab_lookwatch.dylib");
         assert!(
-            fswatch.is_file() && lookwatch.is_file(),
+            !RECORDERS || (fswatch.is_file() && lookwatch.is_file()),
             "tools/build-plugins.sh"
+        );
+        assert!(
+            RECORDERS || extra.is_empty(),
+            "an injected library ({extra:?}) needs the macOS loader's DYLD_INSERT_LIBRARIES: this test is macOS only"
         );
         let dir = scratch(name);
         let log = dir.join("fswatch.log");
@@ -474,19 +483,21 @@ impl Rig {
                 cfg.env.push((a.into(), "kill".into()));
             }
         }
-        cfg.env.push((
-            "DYLD_INSERT_LIBRARIES".into(),
-            std::iter::once(fswatch.display().to_string())
-                .chain(std::iter::once(lookwatch.display().to_string()))
-                .chain(extra.iter().map(|p| p.display().to_string()))
-                .collect::<Vec<_>>()
-                .join(":")
-                .into(),
-        ));
-        cfg.env
-            .push(("SUMMONER_FSWATCH_LOG".into(), log.clone().into()));
-        cfg.env
-            .push(("SUMMONER_LOOKWATCH_LOG".into(), lookups.clone().into()));
+        if RECORDERS {
+            cfg.env.push((
+                "DYLD_INSERT_LIBRARIES".into(),
+                std::iter::once(fswatch.display().to_string())
+                    .chain(std::iter::once(lookwatch.display().to_string()))
+                    .chain(extra.iter().map(|p| p.display().to_string()))
+                    .collect::<Vec<_>>()
+                    .join(":")
+                    .into(),
+            ));
+            cfg.env
+                .push(("SUMMONER_FSWATCH_LOG".into(), log.clone().into()));
+            cfg.env
+                .push(("SUMMONER_LOOKWATCH_LOG".into(), lookups.clone().into()));
+        }
         let (tx, rx) = sync_channel(4096);
         let bridge = Bridge::start(cfg, tx).expect("the supervisor starts");
         let mut seen = Vec::new();
@@ -576,8 +587,11 @@ impl Rig {
     }
 
     /// The lookup recorder ran in the child (its positive control: lines under the first child's pid) and no process
-    /// under it asked for the AU registrar.
+    /// under it asked for the AU registrar. Where there are no recorders ([`RECORDERS`]), nothing to read.
     pub fn lookups_clean(&self) {
+        if !RECORDERS {
+            return;
+        }
         let text = std::fs::read_to_string(&self.lookups).unwrap_or_default();
         let pid = format!("{} ", self.child_pid);
         assert!(
@@ -635,8 +649,12 @@ impl Rig {
         }
     }
 
-    /// The recorder saw `bundle` and nothing forbidden; and the lookups are clean.
+    /// The recorder saw `bundle` and nothing forbidden; and the lookups are clean. Where there are no recorders
+    /// ([`RECORDERS`]), nothing to read.
     pub fn recorder_clean_for(&self, bundle: &str) {
+        if !RECORDERS {
+            return;
+        }
         self.lookups_clean();
         let text = fswatch_v2::read_log(std::path::Path::new(&self.log));
         assert_fswatch_v2(&text);

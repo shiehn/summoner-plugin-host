@@ -38,6 +38,8 @@ while read -r name repo sha lic; do
   done
   [ -n "$dir" ] || { echo "vst3-sdk: no fetched $name at $sha under $cache (tools/fetch-vst3-subs.sh)" >&2; exit 1; }
   got=$(shasum -a 256 "$dir/LICENSE.txt" | cut -d' ' -f1)
+  # A name with a backslash (a Windows path) makes shasum escape it and mark the line with a leading `\`: not hash.
+  got=${got#\}
   [ "$got" = "$lic" ] || { echo "vst3-sdk: $name LICENSE.txt is $got, pinned $lic" >&2; exit 1; }
   if [ "$win" = 1 ]; then
     [ "$name" = vst3sdk ] && continue

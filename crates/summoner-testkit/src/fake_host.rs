@@ -268,9 +268,9 @@ fn die() -> ! {
     if LAB_DEATH_KILL.load(Ordering::Relaxed) {
         #[cfg(unix)]
         runecraft_ipc::process::unix::sigkill_self();
-        // Windows: ended at once with the fail-fast code `abort` ends with (no handler runs either way).
+        // Windows: ended at once with 9, as the plugin-host child's own lab deaths end there (no handler runs).
         #[cfg(windows)]
-        runecraft_ipc::process::windows::terminate_self(0xC000_0409);
+        runecraft_ipc::process::windows::terminate_self(9);
     }
     std::process::abort()
 }

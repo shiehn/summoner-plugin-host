@@ -5,16 +5,28 @@ cmake_minimum_required(VERSION 3.22)
 project(summoner_lab_plugins LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJCXX)
+elseif(WIN32)
+  if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
+    message(FATAL_ERROR "The lab fixtures support macOS, x86-64 Linux and x86-64 Windows")
+  endif()
 elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
-  message(FATAL_ERROR "The lab fixtures support macOS and x86-64 Linux")
+  message(FATAL_ERROR "The lab fixtures support macOS, x86-64 Linux and x86-64 Windows")
 endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Determinism for the null test: no FMA contraction, no fast-math; warnings are errors.
-add_compile_options(-ffp-contract=off -fno-fast-math -Wall -Wextra -Wpedantic -Werror)
+# Determinism for the null test: no FMA contraction, no fast-math; warnings are errors. MSVC: /fp:precise does not
+# contract (only /fp:fast or /fp:contract do).
+if(MSVC)
+  # C4127 (a constant condition: the kinds are compile-time constants) is style, not a defect, and GCC and Clang do
+  # not warn on it; _CRT_SECURE_NO_WARNINGS keeps the C runtime's portable calls (getenv) unwarned.
+  add_compile_options(/fp:precise /W4 /WX /permissive- /EHsc /utf-8 /wd4127)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+else()
+  add_compile_options(-ffp-contract=off -fno-fast-math -Wall -Wextra -Wpedantic -Werror)
+endif()
 # -Wno-perf-constraint-implies-noexcept (below) only where the compiler knows the warning: an older clang rejects an
 # unknown -Wno- flag under -Werror, so the build must not depend on the compiler's age.
 include(CheckCXXCompilerFlag)
@@ -53,9 +65,13 @@ target_compile_options(summoner_au_probe PRIVATE -Wno-four-char-constants -Wno-m
 endif()
 
 enable_testing()
+# The DSP cores' own tests run their death switches in forked children: unix only. On Windows the same cores are
+# exercised through the plugins, by the host program's tests.
+if(NOT WIN32)
 add_executable(summoner_lab_dsp_tests dsp/tests/dsp_tests.cpp)
 target_link_libraries(summoner_lab_dsp_tests PRIVATE summoner_lab_dsp)
 add_test(NAME summoner_lab_dsp_tests COMMAND summoner_lab_dsp_tests)
+endif()
 if(APPLE)
 # The fswatch recorder's self-test (v2): every interposed call, under the recorder, in the build tree's scratch dir.
 add_executable(summoner_lab_fswatch_selftest fswatch/selftest.c)
@@ -77,6 +93,8 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
   set(SDK ${SUMMONER_VST3_SDK_ROOT})
   if(APPLE)
     set(platform_sdk_source public.sdk/source/main/macmain.cpp)
+  elseif(WIN32)
+    set(platform_sdk_source public.sdk/source/main/dllmain.cpp)
   else()
     set(platform_sdk_source base/source/timer.cpp)
   endif()
@@ -112,8 +130,40 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
   target_include_directories(summoner_vst3_plugin_sdk PUBLIC ${SDK})
   target_compile_definitions(summoner_vst3_plugin_sdk PUBLIC RELEASE=1)
   # The SDK's sources are not ours: their warnings are theirs, not errors here.
-  target_compile_options(summoner_vst3_plugin_sdk PRIVATE -w)
+  if(MSVC)
+    target_compile_options(summoner_vst3_plugin_sdk PRIVATE /w)
+  else()
+    target_compile_options(summoner_vst3_plugin_sdk PRIVATE -w)
+  endif()
   set_target_properties(summoner_vst3_plugin_sdk PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+  # Windows: the gain, the synth and the hostile core, each a bundle folder holding its module as
+  # `Contents/x86_64-win/<name>.vst3` (a DLL; the SDK's dllmain.cpp gives InitDll / ExitDll, its factory
+  # GetPluginFactory).
+  if(WIN32)
+    function(win_bundle target)
+      set_target_properties(${target} PROPERTIES
+        PREFIX ""
+        SUFFIX ".vst3"
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3/${target}.vst3/Contents/x86_64-win
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3/${target}.vst3/Contents/x86_64-win)
+    endfunction()
+    foreach(kind gain synth hostile)
+      if(kind STREQUAL gain)
+        set(kind_number 1)
+      elseif(kind STREQUAL synth)
+        set(kind_number 2)
+      else()
+        set(kind_number 3)
+      endif()
+      set(target summoner-lab-${kind})
+      add_library(${target} MODULE vst3/lab_vst3.cpp)
+      target_compile_definitions(${target} PRIVATE SUMMONER_LAB_KIND=${kind_number})
+      target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
+      win_bundle(${target})
+    endforeach()
+    return()
+  endif()
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     function(linux_bundle target)

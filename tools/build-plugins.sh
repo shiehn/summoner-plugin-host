@@ -41,6 +41,15 @@ case "$(uname -s)" in
     cmake_args+=("-DSUMMONER_AU_SDK_ROOT=$ausdk")
     ;;
   Linux) ;;
+  MINGW* | MSYS* | CYGWIN*)
+    # Windows (Git Bash): MSVC from a developer environment (VsDevCmd, or CI's msvc-dev-cmd), and CMake given
+    # Windows paths.
+    command -v cl >/dev/null || { echo "build-plugins: cl not found (run from a Visual Studio developer environment)" >&2; exit 2; }
+    root=$(cygpath -m "$root")
+    build=$(cygpath -m "$build")
+    sdk=$(cygpath -m "$sdk")
+    cmake_args+=("-DCMAKE_C_COMPILER=cl" "-DCMAKE_CXX_COMPILER=cl")
+    ;;
   *) echo "build-plugins: unsupported operating system" >&2; exit 2 ;;
 esac
 nice -n 15 cmake -S "$root/testkit/plugins" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
