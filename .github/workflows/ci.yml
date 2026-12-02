@@ -119,3 +119,7 @@ jobs:
       - run: cargo clippy -p summoner-host --all-targets --locked -- -D warnings
       - run: cargo clippy -p summoner-host --all-targets --locked --features summoner-host/test-hooks,summoner-proc/test-hooks -- -D warnings
       - run: cargo test -p summoner-host --locked --no-fail-fast --features summoner-host/test-hooks,summoner-proc/test-hooks -- --test-threads 2
+      # The test double on Windows: the fake host's live mode under the supervisor (load, park, unpark on its hub
+      # endpoints); its scan mode is unix only.
+      - run: cargo clippy -p summoner-testkit --all-targets --locked -- -D warnings
+      - run: cargo test -p summoner-testkit --locked --no-fail-fast

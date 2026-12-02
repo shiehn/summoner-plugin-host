@@ -44,6 +44,9 @@ Summoner is pre-1.0: a minor release may change the public API. Each such change
   typed `Unsupported`, as on Linux; Audio Units answer `Unsupported`. Windows CI runs the host's tests, including
   the process-model tests (no inherited handle, exact rights, the refusals leaking no handle, the host dying with its
   parent). Loading a real plugin on Windows is not yet covered by CI (no lab plugins are built there yet).
+- `summoner-testkit` on Windows: the fake host's live mode runs under the supervisor (the named pipe, the frames'
+  objects, each chain's waiter endpoints on the page's hubs, the kill-on-close job rule). Its scan mode, and the
+  knobs that need unix descriptors, sessions or process groups, refuse on Windows with a usage error.
 - Windows (x86-64): the VST3 shim builds, with a module loader that loads `<name>.vst3\Contents\x86_64-win\<name>.vst3`
   by its absolute path (`LoadLibraryExW`, then `GetPluginFactory`), refuses a single-file `.vst3` or a reparse point,
   and keeps a module mapped once opened (pinned, as `RTLD_NODELETE` does on Linux; a test opens and closes one);

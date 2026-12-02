@@ -17,6 +17,10 @@ runecraft-ipc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# Windows: the orphan rule's job query (summoner_sys::job), as the plugin-host child's.
+[target.'cfg(windows)'.dependencies]
+summoner-sys.workspace = true
+
 [dev-dependencies]
 runecraft-contracts.workspace = true
 

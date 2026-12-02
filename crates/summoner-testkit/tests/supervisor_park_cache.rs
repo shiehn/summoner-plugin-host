@@ -1,8 +1,4 @@
 //! Drive the real supervisor with a fake peer that delays an already applied Unpark receipt.
-#[cfg(not(unix))]
-fn main() {}
-
-#[cfg(unix)]
 fn main() {
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, sync_channel};
@@ -41,8 +37,9 @@ fn main() {
         rx.recv_timeout(TIMEOUT).expect("supervisor tick");
     }
 
-    // The same executable runs as the fake child when spawned with this flag.
-    if std::env::args_os().nth(1).as_deref() == Some("--hold-first-unparked".as_ref()) {
+    // The same executable runs as the fake child when spawned with this flag (on Windows after the two pipe names
+    // the supervisor passes first).
+    if std::env::args_os().any(|a| a == "--hold-first-unparked") {
         summoner_testkit::fake_host::main();
         return;
     }

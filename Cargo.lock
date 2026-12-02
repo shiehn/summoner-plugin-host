@@ -500,6 +500,7 @@ dependencies = [
  "summoner-plugin",
  "summoner-proto",
  "summoner-rt",
+ "summoner-sys",
 ]
 
 [[package]]
