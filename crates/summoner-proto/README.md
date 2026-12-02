@@ -74,21 +74,13 @@ fn main() {
         frame.header.id
     );
 
-    // A plugin reference is checked when it is made: the class id must be 32 lowercase hex digits.
-    let synth = PluginRef::vst3(
-        "/Library/Audio/Plug-Ins/VST3/Synth.vst3",
-        "0123456789abcdef0123456789abcdef",
-        "Synth",
-    )
-    .expect("a well-formed VST3 reference");
-    assert!(
-        PluginRef::vst3(
-            "/Library/Audio/Plug-Ins/VST3/Synth.vst3",
-            "not-hex",
-            "Synth"
-        )
-        .is_err()
-    );
+    // A plugin reference is checked when it is made: the bundle path must be absolute (any folder: nothing is opened
+    // here, so a temporary one serves on every OS) and the class id must be 32 lowercase hex digits.
+    let bundle = std::env::temp_dir().join("Synth.vst3");
+    let bundle = bundle.to_str().expect("a UTF-8 temporary folder");
+    let synth = PluginRef::vst3(bundle, "0123456789abcdef0123456789abcdef", "Synth")
+        .expect("a well-formed VST3 reference");
+    assert!(PluginRef::vst3(bundle, "not-hex", "Synth").is_err());
     println!("{} at {:?}", synth.name(), synth.bundle_path());
 
     // A plugin's saved state, in the one framing both processes accept.
