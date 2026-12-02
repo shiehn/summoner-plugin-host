@@ -32,7 +32,7 @@ loom = "0.7"
 # or threw block accepted) fails its render-status tests. lint_probe builds the lint probe (rt.rs), only to show
 # clippy refuses it.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(mutant_zero_start_no_wrap_release)", "cfg(lint_probe)", "cfg(mutant_bypassed_uncounted)", "cfg(mutant_render_status_ignored)", "cfg(mutant_render_visit_skipped)", "cfg(mutant_monitor_silent_on_miss)", "cfg(mutant_release_early)", "cfg(mutant_release_omitted)", "cfg(mutant_release_resume_zero)", "cfg(mutant_chase_before_release)", "cfg(mutant_chase_raw_pos)", "cfg(mutant_chase_skips_held)", "cfg(mutant_double_chase)", "cfg(mutant_no_wrap_chase)", "cfg(mutant_chase_skip_uncounted)", "cfg(mutant_chase_unbounded_edges)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(mutant_no_reattack)", "cfg(mutant_zero_start_no_wrap_release)", "cfg(lint_probe)", "cfg(mutant_bypassed_uncounted)", "cfg(mutant_render_status_ignored)", "cfg(mutant_render_visit_skipped)", "cfg(mutant_monitor_silent_on_miss)", "cfg(mutant_release_early)", "cfg(mutant_release_omitted)", "cfg(mutant_release_resume_zero)", "cfg(mutant_chase_before_release)", "cfg(mutant_chase_raw_pos)", "cfg(mutant_chase_skips_held)", "cfg(mutant_double_chase)", "cfg(mutant_no_wrap_chase)", "cfg(mutant_chase_skip_uncounted)", "cfg(mutant_chase_unbounded_edges)"] }
 
 # The README's quick start (`cargo run -p summoner-rt --example summoner_rt_quickstart`); `test = true`, so `cargo test`
 # runs it too.

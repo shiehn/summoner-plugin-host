@@ -1153,6 +1153,30 @@ impl ChainState {
         false
     }
 
+    /// A scheduled event (the node's own event list): a positive note-on for a key its channel already holds is a
+    /// re-attack (overlapping same-pitch notes: the later note sounds): a note-off for that key (velocity 0) first,
+    /// then the note-on, both at `offset`, both through [`ChainState::stage_midi`]. [`HeldNotes`] still refuses a
+    /// duplicate on; only this caller turns it into a re-attack, and a chased on or a release never comes here. With one
+    /// free MIDI slot the off is staged (or carried, as a release) and the on is dropped and counted, never an on
+    /// without its off. Mutation `mutant_no_reattack`: the on is refused (the earlier note rings on).
+    #[inline]
+    fn stage_scheduled(&mut self, r: &Region, offset: usize, e: Event3, counters: &AudioCounters) {
+        let [status, data, value] = e;
+        if status & 0xf0 == 0x90
+            && value != 0
+            && self.held.is_held(status & 0x0f, data & 0x7f)
+            && !cfg!(mutant_no_reattack)
+        {
+            self.stage_midi(
+                r,
+                offset,
+                [0x80 | (status & 0x0f), data & 0x7f, 0],
+                counters,
+            );
+        }
+        self.stage_midi(r, offset, e, counters);
+    }
+
     /// The one MIDI admission/staging/carry path, shared by explicit edges and ranged wraps.
     #[inline]
     fn stage_midi(&mut self, r: &Region, offset: usize, e: Event3, counters: &AudioCounters) {
@@ -1219,7 +1243,7 @@ impl ChainState {
         }
         if first.is_none() {
             for_each_event_ranged(events, ls, lf, pos, n, |k, e| {
-                self.stage_midi(r, at + k, e, counters);
+                self.stage_scheduled(r, at + k, e, counters);
             });
             if release_after {
                 self.release_midi(r, at, false, counters);
@@ -1228,7 +1252,7 @@ impl ChainState {
         }
         let a = (d as usize).min(n.saturating_sub(1));
         for_each_event_ranged(events, ls, lf, pos, a, |k, e| {
-            self.stage_midi(r, at + k, e, counters);
+            self.stage_scheduled(r, at + k, e, counters);
         });
         let o = at + a;
         for w in [first, what[1]].into_iter().flatten() {
@@ -1262,7 +1286,7 @@ impl ChainState {
             self.release_midi(r, o, false, counters);
         }
         for_each_event_ranged(events, ls, lf, pos + a as u64, n - a, |k, e| {
-            self.stage_midi(r, o + k, e, counters);
+            self.stage_scheduled(r, o + k, e, counters);
         });
     }
 
