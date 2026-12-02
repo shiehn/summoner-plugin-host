@@ -130,7 +130,15 @@ fn a_crash_loop_ends_terminal_with_the_last_deaths_reason() {
     let until = Instant::now() + Duration::from_secs(20);
     while !seen.iter().any(|e| matches!(e, Event::Exhausted)) {
         assert!(Instant::now() < until, "not exhausted in 20 s: {seen:?}");
-        // Past every backoff, then whatever the deaths told.
+        // The child's own exit first, in real time: a clock moved while the shell is still starting would pass its
+        // hello deadline (a deadline kill, `Protocol`), not the crash under test. Then past every backoff.
+        let exits = seen.iter().filter(|e| matches!(e, Event::ChildExited { .. })).count();
+        while seen.iter().filter(|e| matches!(e, Event::ChildExited { .. })).count() == exits {
+            assert!(Instant::now() < until, "no child exit in 20 s: {seen:?}");
+            if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
+                seen.push(e);
+            }
+        }
         clock.advance(Duration::from_secs(60));
         let (btx, brx) = sync_channel(1);
         bridge
