@@ -122,6 +122,15 @@ impl Child {
     /// [`Child::load_slots`] with `extra` keys merged into the meta (a `corr`, say): the `chain.loaded`
     /// frame (with its echo).
     fn load_meta_frame(&mut self, key: u64, slots: &[&str], extra: serde_json::Value) -> Frame {
+        self.load_meta_frame_and_region(key, slots, extra).0
+    }
+
+    fn load_meta_frame_and_region(
+        &mut self,
+        key: u64,
+        slots: &[&str],
+        extra: serde_json::Value,
+    ) -> (Frame, Region) {
         let geo = Geometry {
             ch_in: 2,
             ..Geometry::stereo(64)
@@ -154,11 +163,13 @@ impl Child {
             o.extend(e.clone());
         }
         self.send_fd(kind::CHAIN_LOAD, 200 + key, &m, &fd);
-        self.frame(
-            |f| f.header.kind == kind::CHAIN_LOADED && f.header.id == 0,
-            Duration::from_secs(10),
-        )
-        .expect("chain.loaded")
+        let loaded = self
+            .frame(
+                |f| f.header.kind == kind::CHAIN_LOADED && f.header.id == 0,
+                Duration::from_secs(10),
+            )
+            .expect("chain.loaded");
+        (loaded, region)
     }
 
     /// `chain.load` of an empty chain over a fresh region, its meta's `instanceId` as `id` says (`None`: absent);
@@ -787,4 +798,201 @@ fn a_nested_fault_on_a_chain_thread_dies_of_the_second_signal_with_one_log() {
         "{log}"
     );
     assert!(log.contains("Signal: SIGSEGV (11)"), "{log}");
+}
+
+#[cfg(feature = "test-hooks")]
+mod worker_unpark {
+    use super::*;
+    use std::path::Path;
+    use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+    use summoner_proto::layout::S_FRAMES;
+
+    const TARGET: u64 = 41;
+    const SIBLING: u64 = 42;
+    const WAIT: Duration = Duration::from_secs(3);
+
+    fn wait_until<T>(what: &str, mut observation: impl FnMut() -> Option<T>) -> T {
+        let end = Instant::now() + WAIT;
+        loop {
+            if let Some(result) = observation() {
+                return result;
+            }
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn marker(path: &Path, after: Option<&str>) -> String {
+        wait_until("worker's test marker", || {
+            std::fs::read_to_string(path)
+                .ok()
+                .filter(|s| !s.is_empty() && after != Some(s.as_str()))
+        })
+    }
+
+    fn prepare_gain(child: &mut Child, key: u64) -> Region {
+        let plugin = gain_xml();
+        let (frame, region) =
+            child.load_meta_frame_and_region(key, &[&plugin], serde_json::json!({}));
+        let loaded: codec::ChainLoaded = frame.meta_as().unwrap();
+        assert_eq!(loaded.chain_key, key);
+        assert!(
+            loaded.ok && matches!(&loaded.slots[..], [slot] if slot.ok && slot.param_count > 0)
+        );
+        child.send(
+            kind::CHAIN_PREPARE,
+            300 + key,
+            &codec::ChainRef::new(key, true),
+            &[],
+        );
+        let prepared = child.frame(
+            |f| {
+                f.header.kind == kind::CHAIN_PREPARED
+                    && f.meta_as::<codec::ChainPrepared>()
+                        .is_ok_and(|m| m.chain_key == key && m.ok)
+            },
+            WAIT,
+        );
+        assert!(prepared.is_some());
+        region
+    }
+
+    fn park(child: &mut Child, id: u64) {
+        child.send(
+            kind::CHAIN_PARK,
+            id,
+            &codec::ChainRef::new(TARGET, true),
+            &[],
+        );
+    }
+
+    fn unpark(child: &mut Child, id: u64) {
+        child.send(
+            kind::CHAIN_UNPARK,
+            id,
+            &codec::ChainUnpark::new(TARGET, 0),
+            &[],
+        );
+        let transport = child
+            .frame(|f| f.header.id == id, WAIT)
+            .expect("immediate Unpark transport ACK");
+        assert_eq!(transport.header.flags, codec::FF_REPLY);
+        assert_eq!(transport.header.kind, kind::CHAIN_UNPARK);
+    }
+
+    fn is_unparked(f: &Frame) -> bool {
+        f.header.kind == kind::CHAIN_UNPARKED
+            && f.meta_as::<codec::ChainUnpark>()
+                .is_ok_and(|m| m.chain_key == TARGET && m.group == 0)
+    }
+
+    fn is_parked(f: &Frame) -> bool {
+        f.header.kind == kind::CHAIN_PARKED
+            && f.meta_as::<codec::ChainRef>()
+                .is_ok_and(|m| m.chain_key == TARGET)
+    }
+
+    fn prove_sibling_progress(child: &mut Child, sibling: &Region) {
+        child.send(kind::PING, 21, &serde_json::json!({}), &[]);
+        assert!(
+            child
+                .frame(|f| f.header.id == 21 && f.header.kind == kind::PING, WAIT)
+                .is_some()
+        );
+        let seq = sibling.seq().load(Acquire) + 1;
+        let slot = sibling.slot(seq);
+        slot.u32(S_FRAMES).store(64, Relaxed);
+        for channel in 0..2 {
+            for sample in 0..64 {
+                slot.input(channel)[sample].store(0.25f32.to_bits(), Relaxed);
+            }
+        }
+        sibling.seq().store(seq, Release);
+        let next = child._page.hub(0).load(Acquire) + 1;
+        child._page.hub_waker(0).ring(next).unwrap();
+        wait_until("sibling DSP acknowledged a real block", || {
+            (sibling.ack().load(Acquire) == seq).then_some(())
+        });
+        assert_eq!(1, sibling.processed().load(Acquire));
+        assert_eq!(slot.output(0)[0].load(Relaxed), 0.25f32.to_bits());
+    }
+
+    fn history(queued_success: bool) {
+        let mut child = Child::up_with("worker-unpark", &[], &[("SUMMONER_TEST_UNPARK_GATE", "1")]);
+        let gate = child.home.clone();
+        let _target = prepare_gain(&mut child, TARGET);
+        let sibling = prepare_gain(&mut child, SIBLING);
+        park(&mut child, 10);
+        child.frame(is_parked, WAIT).expect("initial Parked");
+
+        let hold = gate.join(format!("{TARGET}.hold"));
+        let entered = gate.join(format!("{TARGET}.entered"));
+        let sent = gate.join(format!("{TARGET}.sent"));
+        std::fs::write(&hold, "hold").unwrap();
+        unpark(&mut child, 11);
+        let prior = marker(&entered, None);
+        prove_sibling_progress(&mut child, &sibling);
+        assert!(
+            child
+                .frame(is_unparked, Duration::from_millis(100))
+                .is_none(),
+            "semantic Unparked arrived while the worker was held"
+        );
+        if queued_success {
+            std::fs::write(&hold, "release").unwrap();
+            assert_eq!(marker(&sent, None), prior);
+        }
+
+        park(&mut child, 12);
+        // Inspect the two event kinds together so an out-of-order success cannot
+        // be hidden in the helper's unmatched-frame backlog.
+        let first = child
+            .frame(|f| is_parked(f) || is_unparked(f), WAIT)
+            .unwrap();
+        if queued_success {
+            assert!(is_unparked(&first));
+            assert!(is_parked(
+                &child
+                    .frame(|f| is_parked(f) || is_unparked(f), WAIT)
+                    .unwrap()
+            ));
+        } else {
+            assert!(is_parked(&first));
+        }
+        std::fs::write(&hold, "hold").unwrap();
+        unpark(&mut child, 13);
+        let fresh = marker(&entered, Some(&prior));
+        assert!(
+            child
+                .frame(is_unparked, Duration::from_millis(100))
+                .is_none()
+        );
+        std::fs::write(&hold, "release").unwrap();
+        assert!(child.frame(is_unparked, WAIT).is_some());
+        assert_eq!(
+            marker(&sent, queued_success.then_some(prior.as_str())),
+            fresh
+        );
+        assert!(
+            child
+                .frame(is_unparked, Duration::from_millis(100))
+                .is_none()
+        );
+        child.sock.shutdown(std::net::Shutdown::Both).unwrap();
+        assert_eq!(child.exit(), runecraft_ipc::process::ChildExit::Exited(0));
+    }
+
+    #[test]
+    fn park_cancels_a_held_unpark_without_blocking_a_sibling() {
+        if !lab_plugins::absent("park_cancels_a_held_unpark_without_blocking_a_sibling") {
+            history(false);
+        }
+    }
+
+    #[test]
+    fn queued_unparked_precedes_parked_and_the_fresh_receipt() {
+        if !lab_plugins::absent("queued_unparked_precedes_parked_and_the_fresh_receipt") {
+            history(true);
+        }
+    }
 }

@@ -230,6 +230,8 @@ pub struct Chain {
     routing: AtomicU64,
     applied_routing: AtomicU64,
     pending_unpark: Mutex<Option<PendingUnpark>>,
+    #[cfg(feature = "test-hooks")]
+    unpark_gate: Option<std::path::PathBuf>,
     /// a render set (`chain.load {role: render}`, or the region's render flag): its thread runs at QoS
     /// user-initiated (no time constraint, no workgroup), waits on its own `seq` (never a hub) and wakes `ack` after
     /// every block (the render worker waits on it); its slots are prepared offline (`Plugin::prepare_mode`).
@@ -324,6 +326,11 @@ impl Chain {
             routing: AtomicU64::new(initial_group),
             applied_routing: AtomicU64::new(u64::MAX),
             pending_unpark: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            unpark_gate: std::env::var_os("SUMMONER_TEST_UNPARK_GATE")
+                .filter(|value| value == "1")
+                .and_then(|_| std::env::var_os("HOME"))
+                .map(std::path::PathBuf::from),
             render,
             render_ack_floor: AtomicU64::new(0),
             reported_latency: AtomicU32::new(0),
@@ -512,6 +519,38 @@ impl Chain {
                 &[],
                 request.corr.as_deref(),
             );
+            #[cfg(feature = "test-hooks")]
+            if let Some(dir) = &self.unpark_gate {
+                std::fs::write(
+                    dir.join(format!("{}.sent", self.key)),
+                    request.routing.to_string(),
+                )
+                .expect("mark completed test receipt");
+            }
+        }
+    }
+
+    /// Pause an Unpark only in a test-hooks build with an explicit gate directory.
+    #[cfg(feature = "test-hooks")]
+    fn hold_unpark_for_test(&self, routing: u64) {
+        let Some(dir) = &self.unpark_gate else { return };
+        let hold = dir.join(format!("{}.hold", self.key));
+        let is_held = || std::fs::read_to_string(&hold).as_deref().ok() == Some("hold");
+        if !is_held() {
+            return;
+        }
+        std::fs::write(
+            dir.join(format!("{}.entered", self.key)),
+            routing.to_string(),
+        )
+        .expect("mark held test worker");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while is_held()
+            && self.routing.load(Ordering::Acquire) == routing
+            && !self.stop.load(Ordering::Acquire)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -690,6 +729,13 @@ fn run_loop(c: &Chain, s: &mut Scratch) -> Vec<u64> {
         // Commit after leaving the previous wait and selecting this iteration's hub.
         // A ring before the new wait starts changes the word already read above.
         if routing != applied_routing {
+            #[cfg(feature = "test-hooks")]
+            if routing >= NEXT_ROUTE && routing & PARKED_BIT == 0 {
+                c.hold_unpark_for_test(routing);
+                if c.routing.load(Ordering::Acquire) != routing || c.stop.load(Ordering::Acquire) {
+                    continue;
+                }
+            }
             c.applied_routing.store(routing, Ordering::Release);
             applied_routing = routing;
         }
