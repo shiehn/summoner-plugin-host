@@ -116,6 +116,9 @@ jobs:
       # summoner supervisor (the named-pipe channel, the kill-on-close job), with the process-model tests
       # (tests/windows_process_model.rs: no inherited handle, exact rights, the refusals, no leak, death with the
       # parent). Tests that need the lab plugins report themselves skipped (none are built on Windows yet).
+      # release_hygiene reads `cargo tree --offline --target all`: every target's crates must be in the cache, and a
+      # Windows build alone downloads only Windows'. (The linux-host job fetches the same way.)
+      - run: cargo fetch --locked
       - run: cargo clippy -p summoner-host --all-targets --locked -- -D warnings
       - run: cargo clippy -p summoner-host --all-targets --locked --features summoner-host/test-hooks,summoner-proc/test-hooks -- -D warnings
       - run: cargo test -p summoner-host --locked --no-fail-fast --features summoner-host/test-hooks,summoner-proc/test-hooks -- --test-threads 2
