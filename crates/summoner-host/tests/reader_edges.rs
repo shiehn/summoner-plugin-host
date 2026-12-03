@@ -119,11 +119,21 @@ s.sendall(frame[1:])
         assert!(ok, "the sender ran");
     }
 
-    /// How many descriptors this child holds open (`/proc` on Linux, `lsof` elsewhere).
+    /// How many descriptors this child holds open (`/proc` on Linux, `lsof` elsewhere). On Linux sockets are not
+    /// counted: the descriptors these tests follow (a load's region, a stray) are files, and a thread's realtime grant
+    /// opens and closes a system-bus connection of its own, which a count taken at that moment would include. A
+    /// descriptor closed between the listing and its link read is not counted.
     fn open_fds(&self) -> usize {
         let proc_dir = PathBuf::from(format!("/proc/{}/fd", self.pid));
         if proc_dir.is_dir() {
-            return std::fs::read_dir(proc_dir).unwrap().count();
+            return std::fs::read_dir(proc_dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| {
+                    std::fs::read_link(e.path())
+                        .is_ok_and(|t| !t.to_string_lossy().starts_with("socket:"))
+                })
+                .count();
         }
         let out = std::process::Command::new("/usr/sbin/lsof")
             .args([
