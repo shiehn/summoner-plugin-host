@@ -324,6 +324,7 @@ fn the_synth_check_finds_the_named_fixture_by_its_class_name() {
 /// list), the probe refuses before it touches the bundle (exit 64).
 #[test]
 fn the_probe_refuses_a_name_it_cannot_use() {
+    let missing_bundle = std::env::temp_dir().join("summoner-lab-missing-gain.vst3");
     for args in [
         &["--check", "synth", "--name"][..],
         &["--check", "synth", "--name", ""],
@@ -331,7 +332,7 @@ fn the_probe_refuses_a_name_it_cannot_use() {
         &["--check", "gain", "--name", "Summoner Lab Gain"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_summoner-vst3-probe"))
-            .arg("/nonexistent/summoner-lab-gain.vst3")
+            .arg(&missing_bundle)
             .args(args)
             .output()
             .expect("run the probe");
