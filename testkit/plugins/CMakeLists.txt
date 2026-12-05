@@ -163,9 +163,10 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
       target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
       win_bundle(${target})
     endforeach()
-    # The scan and behaviour fixtures, as on macOS (the list and kinds below), but for the three that are a
-    # platform's own: editor (an AppKit view), atexit (a unix exit path) and fpcr (the arm64 FPCR register).
-    foreach(fix hang badstate needsnote knobs statectl ctxmidi titles params quad wide14 wide41 wide26 sidechain
+    # The scan and behaviour fixtures, as on macOS (the list and kinds below), but for the two that are a
+    # platform's own: atexit (a unix exit path) and fpcr (the arm64 FPCR register). The editor's view is its own here
+    # (vst3/lab_view_win32.cpp, an HWND).
+    foreach(fix hang badstate needsnote knobs statectl ctxmidi editor titles params quad wide14 wide41 wide26 sidechain
             refusesetup)
       string(TOUPPER ${fix} FIX)
       set(target summoner-lab-${fix})
@@ -173,8 +174,8 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
       if(fix STREQUAL needsnote OR fix STREQUAL ctxmidi)
         set(kindn 2)
       endif()
-      if(fix STREQUAL statectl OR fix STREQUAL titles OR fix STREQUAL params OR fix STREQUAL quad OR fix MATCHES "^wide"
-         OR fix STREQUAL sidechain OR fix STREQUAL refusesetup)
+      if(fix STREQUAL statectl OR fix STREQUAL editor OR fix STREQUAL titles OR fix STREQUAL params OR fix STREQUAL quad
+         OR fix MATCHES "^wide" OR fix STREQUAL sidechain OR fix STREQUAL refusesetup)
         set(kindn 1)
       endif()
       add_library(${target} MODULE vst3/lab_vst3.cpp)
@@ -182,6 +183,11 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
       if(fix MATCHES "^wide([0-9])([0-9])$")
         target_compile_definitions(${target} PRIVATE SUMMONER_LAB_FIXTURE_QUAD=1 SUMMONER_LAB_QUAD_IN=${CMAKE_MATCH_1}
           SUMMONER_LAB_QUAD_OUT=${CMAKE_MATCH_2})
+      endif()
+      if(fix STREQUAL editor)
+        target_sources(${target} PRIVATE vst3/lab_view_win32.cpp)
+        target_include_directories(${target} PRIVATE vst3)
+        target_link_libraries(${target} PRIVATE user32)
       endif()
       target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
       win_bundle(${target})
