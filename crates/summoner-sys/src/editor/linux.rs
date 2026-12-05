@@ -1,4 +1,4 @@
-//! Headless editor boundary: Linux, and Windows until its editor windows exist (every call answers `Unsupported`).
+//! Headless editor boundary: Linux (every call answers `Unsupported`).
 use std::ffi::{c_int, c_void};
 
 /// An editor is not implemented on this platform.

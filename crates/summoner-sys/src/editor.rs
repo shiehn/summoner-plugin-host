@@ -4,7 +4,6 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
-#[path = "editor/linux.rs"]
 mod windows;
 
 #[cfg(target_os = "linux")]

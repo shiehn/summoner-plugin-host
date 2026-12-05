@@ -624,6 +624,9 @@ impl Plugin for Vst3Plugin {
             .lock()
             .unwrap()
             .editor_attach(
+                #[cfg(windows)]
+                a.parent.hwnd()?,
+                #[cfg(not(windows))]
                 a.parent.ns_view()?,
                 a.host.set_size(),
                 a.host.get_size(),

@@ -484,6 +484,20 @@ impl ParentWindow {
             ))),
         }
     }
+
+    /// The `HWND` of a Windows parent; any other platform's parent is refused here, before any call into a plugin
+    /// (this host's Windows editors attach to an `HWND` only). The mutation check (never in a normal build): the
+    /// platform is not checked. `another_platforms_parent_is_refused_before_any_call` must fail.
+    pub fn hwnd(self) -> Result<usize, Error> {
+        match self {
+            ParentWindow::Hwnd(v) => Ok(v),
+            #[cfg(mutant_parent_kind_unchecked)]
+            ParentWindow::NsView(v) => Ok(v),
+            other => Err(Error(format!(
+                "an editor parent of another platform ({other:?}): this host attaches to an HWND"
+            ))),
+        }
+    }
 }
 
 /// Where a plugin's editor view goes (step 3): the window ([`ParentWindow`]) and the host window's resize functions
@@ -729,5 +743,8 @@ mod tests {
         assert_eq!(ParentWindow::NsView(0x1000).ns_view(), Ok(0x1000));
         assert!(ParentWindow::Hwnd(0x1000).ns_view().is_err());
         assert!(ParentWindow::X11(7).ns_view().is_err());
+        assert_eq!(ParentWindow::Hwnd(0x1000).hwnd(), Ok(0x1000));
+        assert!(ParentWindow::NsView(0x1000).hwnd().is_err());
+        assert!(ParentWindow::X11(7).hwnd().is_err());
     }
 }

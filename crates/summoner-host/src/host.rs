@@ -910,6 +910,9 @@ fn open_window(
         ed.set_hook(&win, Some(hook), ctx);
     }
     let a = EditorAttach::new(
+        #[cfg(windows)]
+        summoner_proc::ParentWindow::Hwnd(win.content_view(ed)),
+        #[cfg(not(windows))]
         summoner_proc::ParentWindow::NsView(win.content_view(ed)),
         summoner_proc::HostWindow::new(
             ed.set_size_fn() as usize,
