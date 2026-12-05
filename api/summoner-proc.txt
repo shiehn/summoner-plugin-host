@@ -179,6 +179,7 @@ pub fn summoner_proc::Io::new(inputs: u32, outputs: u32) -> summoner_proc::Io
 pub fn summoner_proc::MidiEvent::byte(&self, i: usize) -> u8
 pub fn summoner_proc::MidiEvent::short(offset: u32, b: [u8; 3]) -> summoner_proc::MidiEvent
 pub fn summoner_proc::ParamMeta::new(plugin_id: u32, automatable: bool, default: f32, step_count: u32, label: alloc::string::String, order: u32) -> summoner_proc::ParamMeta
+pub fn summoner_proc::ParentWindow::hwnd(self) -> core::result::Result<usize, summoner_proc::Error>
 pub fn summoner_proc::ParentWindow::ns_view(self) -> core::result::Result<usize, summoner_proc::Error>
 pub fn summoner_proc::Plugin::dropped_params(&self) -> u64 {provided}
 pub fn summoner_proc::Plugin::editor_attach(&self, _a: summoner_proc::EditorAttach) -> core::result::Result<(), summoner_proc::Error> {provided}
