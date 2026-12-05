@@ -11,6 +11,13 @@
 # Never installed anywhere: the hosts load the built bundles by absolute path from target.noindex/plugins (never a
 # system plugin folder). The VST3 bundles land in target.noindex/plugins/vst3/, the AU v2 bundles in
 # target.noindex/plugins/au/ (registered in-process by the host from there).
+#
+# SUMMONER_LAB_FIXTURE_CLASS_NAME (optional): the VST3 class name of the named fixture,
+# target.noindex/plugins/vst3/summoner-lab-named.vst3 (the lab synth under that name, for a host's tests that look a
+# plugin up by its name; testkit/plugins/CMakeLists.txt has the rules). Unset: its default, "Summoner Lab Named". No
+# other bundle changes with it.
+#
+#   SUMMONER_LAB_FIXTURE_CLASS_NAME="Some Synth" tools/build-plugins.sh
 set -euo pipefail
 
 fetch=0
@@ -52,6 +59,12 @@ case "$(uname -s)" in
     ;;
   *) echo "build-plugins: unsupported operating system" >&2; exit 2 ;;
 esac
+# Set (even empty, which CMake refuses): passed through. Unset: the cached value is dropped, so the default returns.
+if [ -n "${SUMMONER_LAB_FIXTURE_CLASS_NAME+x}" ]; then
+  cmake_args+=("-DSUMMONER_LAB_FIXTURE_CLASS_NAME=$SUMMONER_LAB_FIXTURE_CLASS_NAME")
+else
+  cmake_args+=("-USUMMONER_LAB_FIXTURE_CLASS_NAME")
+fi
 nice -n 15 cmake -S "$root/testkit/plugins" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSUMMONER_VST3_SDK_ROOT="$sdk" "${cmake_args[@]}" >/dev/null
 nice -n 15 cmake --build "$build"

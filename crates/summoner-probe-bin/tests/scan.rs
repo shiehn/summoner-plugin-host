@@ -553,6 +553,36 @@ fn the_knobs_bundle_scans_ok_where_the_hostile_bundle_cannot() {
     assert_eq!((&d["inputs"], &d["outputs"]), (&2.into(), &2.into()));
 }
 
+/// The named fixture: the synth under the class name it was built with (`SUMMONER_LAB_FIXTURE_CLASS_NAME`, default
+/// "Summoner Lab Named"), read from the name file the build wrote beside it, never from this run's environment. The
+/// scan reports that name as the class's name and its ref's, with the synth's instrument shape and a class id of its
+/// own.
+#[test]
+fn the_named_fixture_scans_ok_under_the_class_name_it_was_built_with() {
+    if lab_plugins::absent("the_named_fixture_scans_ok_under_the_class_name_it_was_built_with") {
+        return;
+    }
+    let name = std::fs::read_to_string(plugins().join("summoner-lab-named.class-name"))
+        .expect("the named fixture's class-name file (tools/build-plugins.sh)");
+    assert!(!name.is_empty() && name.len() < 64, "{name:?}");
+    let path = plugin("vst3/summoner-lab-named.vst3");
+    let r = report(&path, &[]);
+    let d = one_ok(&r);
+    let cid = "5341534c4c414202000000500000004e";
+    assert_eq!(d["name"], name.as_str(), "{r}");
+    assert_eq!(d["classId"], cid, "{r}");
+    assert_eq!(
+        d["categories"],
+        serde_json::json!(["Instrument", "Synth"]),
+        "{r}"
+    );
+    assert_eq!((&d["inputs"], &d["outputs"]), (&0.into(), &2.into()), "{r}");
+    assert_eq!(
+        r["probe"]["refs"][0],
+        serde_json::json!({"format": "vst3", "path": path.display().to_string(), "classId": cid, "name": name})
+    );
+}
+
 /// The default channel count sums the default-active audio
 /// buses only. The side-chain fixture has a stereo main input plus a mono auxiliary input that is not default-active
 /// (2 in), and a stereo main output plus a second default-active stereo output (4 out).

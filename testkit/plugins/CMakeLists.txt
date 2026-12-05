@@ -92,6 +92,22 @@ endif()
 # compiled are exactly this list (VENDORED.md names it too); the SDK's own CMake is never run.
 if(DEFINED SUMMONER_VST3_SDK_ROOT)
   set(SDK ${SUMMONER_VST3_SDK_ROOT})
+  # The named fixture's class name, set at build time: the synth (kind 2) as vst3/summoner-lab-named.vst3, whose one
+  # audio class carries this name, for a host's tests that look a plugin up by its name. Every other bundle is built
+  # byte for byte the same whatever it is. tools/build-plugins.sh passes it from the environment variable of the same
+  # name, or resets it to this default. Fails closed: printable ASCII without `"` or `\`, 1 to 63 bytes (a VST3 class
+  # name holds 64 bytes with its NUL; the SDK would cut a longer one silently).
+  set(SUMMONER_LAB_FIXTURE_CLASS_NAME "Summoner Lab Named" CACHE STRING "the named lab fixture's VST3 class name")
+  string(LENGTH "${SUMMONER_LAB_FIXTURE_CLASS_NAME}" named_len)
+  if(named_len EQUAL 0 OR named_len GREATER 63 OR NOT SUMMONER_LAB_FIXTURE_CLASS_NAME MATCHES "^[ -~]+$"
+     OR SUMMONER_LAB_FIXTURE_CLASS_NAME MATCHES "[\"\\\\]")
+    message(FATAL_ERROR "SUMMONER_LAB_FIXTURE_CLASS_NAME must be 1 to 63 bytes of printable ASCII without \" or \\")
+  endif()
+  # The name the bundle was built with, for the test that scans it (tests read this, never the build's environment).
+  file(WRITE ${CMAKE_BINARY_DIR}/summoner-lab-named.class-name "${SUMMONER_LAB_FIXTURE_CLASS_NAME}")
+  # Write the validated name as a literal rather than passing punctuation through CMake's compile-definition lists.
+  file(WRITE "${CMAKE_BINARY_DIR}/summoner-lab-named-class.h"
+    "#define SUMMONER_LAB_FIXTURE_CLASS_NAME \"${SUMMONER_LAB_FIXTURE_CLASS_NAME}\"\n")
   if(APPLE)
     set(platform_sdk_source public.sdk/source/main/macmain.cpp)
   elseif(WIN32)
@@ -149,6 +165,13 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3/${target}.vst3/Contents/x86_64-win
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3/${target}.vst3/Contents/x86_64-win)
     endfunction()
+    # The named fixture uses the same gain/synth bundle layout with its own class ID.
+    set(target summoner-lab-named)
+    add_library(${target} MODULE vst3/lab_vst3.cpp)
+    target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}")
+    target_compile_definitions(${target} PRIVATE SUMMONER_LAB_KIND=2 SUMMONER_LAB_FIXTURE_NAMED=1)
+    target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
+    win_bundle(${target})
     foreach(kind gain synth hostile)
       if(kind STREQUAL gain)
         set(kind_number 1)
@@ -241,6 +264,15 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
       target_link_options(${target} PRIVATE -Wl,--no-undefined)
       linux_bundle(${target})
     endforeach()
+    # The named fixture (above): the synth under SUMMONER_LAB_FIXTURE_CLASS_NAME.
+    set(target summoner-lab-named)
+    add_library(${target} MODULE vst3/lab_vst3.cpp ${SDK}/public.sdk/source/main/linuxmain.cpp)
+    target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}")
+    target_compile_definitions(${target} PRIVATE SUMMONER_LAB_KIND=2 SUMMONER_LAB_FIXTURE_NAMED=1)
+    target_link_libraries(${target} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk)
+    target_compile_options(${target} PRIVATE -Wno-attributes -Wno-unknown-pragmas)
+    target_link_options(${target} PRIVATE -Wl,--no-undefined)
+    linux_bundle(${target})
     foreach(refusal missing-entry entry-refused)
       set(target summoner-lab-${refusal})
       add_library(${target} MODULE vst3/linux_lifecycle.c)
@@ -324,6 +356,21 @@ if(DEFINED SUMMONER_VST3_SDK_ROOT)
       LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3)
     target_link_options(${t} PRIVATE -exported_symbols_list ${SDK}/public.sdk/source/main/macexport.exp)
   endforeach()
+
+  # The named fixture (above): the synth under SUMMONER_LAB_FIXTURE_CLASS_NAME.
+  set(t summoner-lab-named)
+  add_library(${t} MODULE vst3/lab_vst3.cpp)
+  target_include_directories(${t} PRIVATE "${CMAKE_BINARY_DIR}")
+  target_compile_definitions(${t} PRIVATE SUMMONER_LAB_KIND=2 SUMMONER_LAB_FIXTURE_NAMED=1)
+  target_link_libraries(${t} PRIVATE summoner_lab_dsp summoner_vst3_plugin_sdk "-framework CoreFoundation")
+  set_target_properties(${t} PROPERTIES
+    BUNDLE TRUE
+    BUNDLE_EXTENSION vst3
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/vst3/Info.plist.in
+    MACOSX_BUNDLE_BUNDLE_NAME ${t}
+    MACOSX_BUNDLE_GUI_IDENTIFIER org.summoner.testkit.named
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3)
+  target_link_options(${t} PRIVATE -exported_symbols_list ${SDK}/public.sdk/source/main/macexport.exp)
 
   # The moduleinfo.json fixtures: the gain, rebuilt, with a moduleinfo.json copied in after the build (never edited
   # by hand). modinfo = a valid one, consistent with the factory but observably its own (version 1.0.1, sub

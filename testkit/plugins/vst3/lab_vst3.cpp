@@ -1134,6 +1134,16 @@ using namespace sas::lab::vst3;
 #define SUMMONER_LAB_FIXTURE_CREATE (createProcessor<false, false, 0, 0, false, false>)
 #define SUMMONER_LAB_FIXTURE_VARIANT 0x44
 #define SUMMONER_LAB_SUB "Instrument|Synth"
+#elif defined(SUMMONER_LAB_FIXTURE_NAMED)
+// The synth (kind 2) under a class name chosen at build time (CMake's SUMMONER_LAB_FIXTURE_CLASS_NAME), for a host's
+// tests that look a plugin up by its name.
+#include "summoner-lab-named-class.h"
+#define SUMMONER_LAB_FIXTURE 1
+#define SUMMONER_LAB_NAME SUMMONER_LAB_FIXTURE_CLASS_NAME
+#define SUMMONER_LAB_FIXTURE_CLASS SUMMONER_LAB_NAME
+#define SUMMONER_LAB_FIXTURE_CREATE (createProcessor<false, false, 0, 0, false, false>)
+#define SUMMONER_LAB_FIXTURE_VARIANT 0x4E
+#define SUMMONER_LAB_SUB "Instrument|Synth"
 #elif SUMMONER_LAB_KIND == 1
 #define SUMMONER_LAB_NAME "Summoner Lab Gain"
 #define SUMMONER_LAB_SUB "Fx"

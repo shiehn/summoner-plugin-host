@@ -286,6 +286,65 @@ fn the_synth_bundle_is_deterministic_and_takes_notes() {
     assert_eq!(violations(&log), Vec::<String>::new(), "{log}");
 }
 
+/// `--name`: the named fixture (the synth under the class name it was built with, `SUMMONER_LAB_FIXTURE_CLASS_NAME`,
+/// read from the name file the build wrote beside it) passes the synth checks when the probe looks it up by that name,
+/// and has no class under the synth's default name.
+#[test]
+fn the_synth_check_finds_the_named_fixture_by_its_class_name() {
+    if lab_plugins::absent("the_synth_check_finds_the_named_fixture_by_its_class_name") {
+        return;
+    }
+    let name = std::fs::read_to_string(lab_plugins::dir().join("summoner-lab-named.class-name"))
+        .expect("the named fixture's class-name file (tools/build-plugins.sh)");
+    assert!(!name.is_empty() && name.len() < 64, "{name:?}");
+    let b = bundle("named");
+    let (out, log, ok) = probe(&[b.to_str().unwrap(), "--check", "synth", "--name", &name]);
+    println!("{out}");
+    assert!(
+        ok && out.contains("done ok")
+            && out.contains("check deterministic ok")
+            && !out.contains("FAIL"),
+        "{out}"
+    );
+    assert_eq!(violations(&log), Vec::<String>::new(), "{log}");
+    // Without `--name` the check looks for the synth's own name, which this bundle does not have (unless it was built
+    // under exactly that name).
+    if name != "Summoner Lab Synth" {
+        let (out, log, ok) = probe(&[b.to_str().unwrap(), "--check", "synth"]);
+        assert!(
+            !ok && out.contains("check load FAIL no Audio Module class")
+                && out.contains("done FAIL"),
+            "{out}"
+        );
+        assert_eq!(violations(&log), Vec::<String>::new(), "{log}");
+    }
+}
+
+/// `--name` fails closed: without a value, empty, or with the gain check (which checks the gain bundle's own class
+/// list), the probe refuses before it touches the bundle (exit 64).
+#[test]
+fn the_probe_refuses_a_name_it_cannot_use() {
+    for args in [
+        &["--check", "synth", "--name"][..],
+        &["--check", "synth", "--name", ""],
+        &["--name", "--check", "synth"],
+        &["--check", "gain", "--name", "Summoner Lab Gain"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_summoner-vst3-probe"))
+            .arg("/nonexistent/summoner-lab-gain.vst3")
+            .args(args)
+            .output()
+            .expect("run the probe");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {err}");
+        assert!(err.contains("--name"), "{args:?}: {err}");
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("check "),
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 #[cfg_attr(
     not(target_os = "macos"),

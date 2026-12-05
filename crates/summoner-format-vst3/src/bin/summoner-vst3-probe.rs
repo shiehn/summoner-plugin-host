@@ -3,9 +3,15 @@
 //! `fs_usage` run can watch the first real load.
 //!
 //! ```text
-//! summoner-vst3-probe <bundle.vst3> [--hold <marker>] [--pid-file <path>] [--dry] [--check gain|synth]
-//!                [--noalloc gain|synth]
+//! summoner-vst3-probe <bundle.vst3> [--hold <marker>] [--pid-file <path>] [--dry]
+//!                [--check gain|synth|state|liar|quad] [--noalloc gain|synth] [--name <class>]
 //! ```
+//!
+//! - `--name <class>`: the Audio Module class to look up by name, for the checks that find their class by name
+//!   (`synth`, `state`, `liar`, `quad` and `--noalloc`). Default: the lab fixture's own name for that check
+//!   ("Summoner Lab Synth" for the synth, "Summoner Lab Gain" for the gain-based ones, the hostile bundle's for
+//!   `liar`). Lets a check run against a fixture built under another class name. Refused with `--check gain` (it
+//!   checks the gain bundle's exact class list) and when empty or missing its value (exit 64);
 //!
 //! - `--hold <marker>`: print `pid <n>` (and write it to `--pid-file`), then wait for `<marker>` to exist before
 //!   anything touches the bundle (`--hold-secs`, default 3600, at most; then exit 2 having loaded nothing). The marker
@@ -87,8 +93,8 @@ fn description(bundle: &str, name: &str) -> Option<Description> {
     Some(Description::new(name.into(), bundle.into(), k.cid))
 }
 
-fn synth(bundle: &str, c: &mut Checks) {
-    let Some(d) = description(bundle, "Summoner Lab Synth") else {
+fn synth(bundle: &str, name: Option<&str>, c: &mut Checks) {
+    let Some(d) = description(bundle, name.unwrap_or("Summoner Lab Synth")) else {
         c.check("load", false, || "no Audio Module class".into());
         return;
     };
@@ -155,8 +161,8 @@ fn synth(bundle: &str, c: &mut Checks) {
 /// each bus. Hosted with every channel a real buffer (a null one is a SIGSEGV here, the probe's death), inputs past the
 /// block zero, outputs past it dropped. Blocks of 2, 2, 4 and 2 channels, each against [`wide_model`]: the last stereo
 /// block after the 4-wide one proves the inputs past the block are zeroed again (not left from the wide block).
-fn quad(bundle: &str, io: (u32, u32), c: &mut Checks) {
-    let Some(d) = description(bundle, "Summoner Lab Gain") else {
+fn quad(bundle: &str, io: (u32, u32), name: Option<&str>, c: &mut Checks) {
+    let Some(d) = description(bundle, name.unwrap_or("Summoner Lab Gain")) else {
         c.check("load", false, || "no Audio Module class".into());
         return;
     };
@@ -238,8 +244,11 @@ fn wide_model((n_in, n_out): (u32, u32), input: &[Vec<f32>]) -> Vec<Vec<f32>> {
 /// the rest failing). Reported as claimed (77; titles, or empty); never indexed past what it has: values for a ghost
 /// (7) and a failed index (20) are dropped and counted, and the output stays at gain 1 (they never drive the plugin's
 /// parameter 0, the gain).
-fn liar(bundle: &str, c: &mut Checks) {
-    let Some(d) = description(bundle, "Summoner Lab Hostile (77 parameters)") else {
+fn liar(bundle: &str, name: Option<&str>, c: &mut Checks) {
+    let Some(d) = description(
+        bundle,
+        name.unwrap_or("Summoner Lab Hostile (77 parameters)"),
+    ) else {
         c.check("load", false, || "no class".into());
         return;
     };
@@ -274,8 +283,8 @@ fn liar(bundle: &str, c: &mut Checks) {
 
 /// `--check state`: the raw chunks (the product path). A gain set through a parameter reaches the
 /// component chunk after a block; both chunks set on a fresh instance come back byte for byte and play at that gain.
-fn state(bundle: &str, c: &mut Checks) {
-    let Some(d) = description(bundle, "Summoner Lab Gain") else {
+fn state(bundle: &str, name: Option<&str>, c: &mut Checks) {
+    let Some(d) = description(bundle, name.unwrap_or("Summoner Lab Gain")) else {
         c.check("load", false, || "no class".into());
         return;
     };
@@ -328,12 +337,13 @@ fn state(bundle: &str, c: &mut Checks) {
 }
 
 /// `--noalloc`: 64 blocks under the armed counter.
-fn noalloc(bundle: &str, kind: &str, c: &mut Checks) {
-    let (name, ch_in) = if kind == "synth" {
+fn noalloc(bundle: &str, kind: &str, name: Option<&str>, c: &mut Checks) {
+    let (fixture, ch_in) = if kind == "synth" {
         ("Summoner Lab Synth", 0)
     } else {
         ("Summoner Lab Gain", 2)
     };
+    let name = name.unwrap_or(fixture);
     let Some(d) = description(bundle, name) else {
         c.check("load", false, || "no Audio Module class".into());
         return;
@@ -473,7 +483,7 @@ fn main() {
     let Some(bundle) = args.get(1).filter(|a| !a.starts_with("--")).cloned() else {
         eprintln!(
             "usage: summoner-vst3-probe <bundle.vst3> [--hold <marker> [--hold-secs <n>]] [--pid-file <path>] [--dry] \
-             [--check gain|synth] [--noalloc gain|synth]"
+             [--check gain|synth|state|liar|quad] [--noalloc gain|synth] [--name <class>]"
         );
         std::process::exit(64);
     };
@@ -505,15 +515,32 @@ fn main() {
         println!("dry: stat {}", if ok { "ok" } else { "missing" });
         std::process::exit(if ok { 0 } else { 1 });
     }
+    // `--name` fails closed: a flag without a value, or an empty one, is a usage error (never the default silently).
+    let name = arg(&args, "--name");
+    if args.iter().any(|a| a == "--name")
+        && name
+            .as_deref()
+            .is_none_or(|n| n.is_empty() || n.starts_with("--"))
+    {
+        eprintln!("summoner-vst3-probe: --name needs a class name");
+        std::process::exit(64);
+    }
+    let name = name.as_deref();
     let mut c = Checks { failed: false };
     match (
         arg(&args, "--check").as_deref(),
         arg(&args, "--noalloc").as_deref(),
     ) {
+        (Some("gain"), None) if name.is_some() => {
+            eprintln!(
+                "summoner-vst3-probe: --name: the gain check checks the gain bundle's own class list"
+            );
+            std::process::exit(64);
+        }
         (Some("gain"), None) => gain(&bundle, &mut c),
-        (Some("synth"), None) => synth(&bundle, &mut c),
-        (Some("liar"), None) => liar(&bundle, &mut c),
-        (Some("state"), None) => state(&bundle, &mut c),
+        (Some("synth"), None) => synth(&bundle, name, &mut c),
+        (Some("liar"), None) => liar(&bundle, name, &mut c),
+        (Some("state"), None) => state(&bundle, name, &mut c),
         (Some("quad"), None) => {
             let io = arg(&args, "--io")
                 .and_then(|v| {
@@ -521,9 +548,9 @@ fn main() {
                     Some((i.parse().ok()?, o.parse().ok()?))
                 })
                 .unwrap_or((4, 4));
-            quad(&bundle, io, &mut c)
+            quad(&bundle, io, name, &mut c)
         }
-        (None, Some(k @ ("gain" | "synth"))) => noalloc(&bundle, k, &mut c),
+        (None, Some(k @ ("gain" | "synth"))) => noalloc(&bundle, k, name, &mut c),
         other => {
             eprintln!("summoner-vst3-probe: unknown mode {other:?}");
             std::process::exit(64);
