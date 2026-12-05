@@ -8,9 +8,10 @@
 //! - A user resize asks the plugin first (the resize hook's phase 0 on `WM_SIZING`), then tells it (phase 1 on each
 //!   `WM_SIZE` of that move/size loop); a plugin's own resize goes through [`Editor::set_size_fn`].
 //! - Modal loops (the window move/size loop, a plugin's popup menu, a dialog) run their own message loop, so the
-//!   host's tick stops while one runs. Each window has a 10 ms timer: [`Editor::pump`] swallows it, so a timer
-//!   message that reaches the window was dispatched by a modal loop, and it runs the tick set by
-//!   [`Editor::set_modal_tick`] (never re-entered).
+//!   host's op loop waits while one runs, as on macOS: no op runs inside one (that would re-enter a plugin's code from
+//!   inside its own call), and the host's status record names the plugin while the wait lasts.
+//! - [`Editor::load_from`] refuses, with the reason, a process with no interactive desktop (a service, session 0) and
+//!   one whose job forbids what a window needs (other processes' window handles, desktops, global atoms).
 //! - The process stays DPI-unaware: the system scales an editor's pixels on a high-DPI display.
 //!
 //! Main thread only: [`Editor`] is neither `Send` nor `Sync`, and every window belongs to the thread that loaded it.
@@ -24,19 +25,21 @@ use windows_sys::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::COLOR_WINDOW;
+use windows_sys::Win32::System::JobObjects::{
+    IsProcessInJob, JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_GLOBALATOMS,
+    JOB_OBJECT_UILIMIT_HANDLES, JOBOBJECT_BASIC_UI_RESTRICTIONS, JobObjectBasicUIRestrictions,
+    QueryInformationJobObject,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
 /// A user-resize hook, as the window calls it: phase 0 asks (it may change `*w`, `*h`; nonzero allows), phase 1 tells.
 pub type ResizeHook =
     unsafe extern "C" fn(ctx: *mut c_void, phase: c_int, w: *mut f64, h: *mut f64) -> c_int;
-
-/// The host's tick, run from inside a modal loop (with its context).
-pub type ModalTick = fn(ctx: usize);
-
-/// The modal-loop timer's id and period.
-const DRAIN_TIMER: usize = 0x5E1D;
-const DRAIN_MS: u32 = 10;
 
 /// The window class's name (UTF-16, NUL-terminated).
 const CLASS: &[u16] = &[
@@ -63,9 +66,6 @@ static ATOM: OnceLock<Result<u16, u32>> = OnceLock::new();
 thread_local! {
     /// This thread's open windows.
     static COUNT: Cell<u32> = const { Cell::new(0) };
-    /// The tick a modal loop runs, and whether it is running now.
-    static MODAL: Cell<Option<(ModalTick, usize)>> = const { Cell::new(None) };
-    static TICKING: Cell<bool> = const { Cell::new(false) };
     /// Whether windows are activated (brought to the foreground) when shown.
     static ACTIVATE: Cell<bool> = const { Cell::new(true) };
     /// The state the last WM_NCCREATE took (so a failed create knows whether its box was handed over).
@@ -124,6 +124,96 @@ fn last_error() -> Error {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A window station's flags (`None`: they could not be read): an editor needs a visible one, an interactive desktop.
+fn station_refusal(flags: Option<u32>) -> Result<(), Error> {
+    match flags {
+        None => Err(Error::Load(
+            "no interactive desktop: this process's window station could not be read".into(),
+        )),
+        Some(f) if f & wm::WSF_VISIBLE as u32 == 0 && !cfg!(mutant_editor_desktop_unchecked) => Err(Error::Load(
+            "no interactive desktop: this process's window station is not visible (a service, or session 0)".into(),
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+/// The job UI limits that stop an editor window: other processes' window handles (the desktop's, the foreground
+/// window's), desktops, and global atoms (window classes, clipboard formats, drag and drop).
+const BLOCKING: [(u32, &str); 3] = [
+    (JOB_OBJECT_UILIMIT_HANDLES, "HANDLES"),
+    (JOB_OBJECT_UILIMIT_DESKTOP, "DESKTOP"),
+    (JOB_OBJECT_UILIMIT_GLOBALATOMS, "GLOBALATOMS"),
+];
+
+/// A job's UI limits: refused, each blocking one named, if any of [`BLOCKING`] is set.
+fn ui_limit_refusal(limits: u32) -> Result<(), Error> {
+    let named: Vec<&str> = BLOCKING
+        .iter()
+        .filter(|(bit, _)| limits & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    if named.is_empty() || cfg!(mutant_editor_ui_limits_ignored) {
+        Ok(())
+    } else {
+        Err(Error::Load(format!(
+            "this process's job forbids editor windows: JOB_OBJECT_UILIMIT_{}",
+            named.join(", JOB_OBJECT_UILIMIT_")
+        )))
+    }
+}
+
+/// This process can show editor windows: an interactive desktop, and no job UI limit that stops them.
+fn desktop_check() -> Result<(), Error> {
+    // SAFETY: an all-zero USEROBJECTFLAGS is valid; it and `needed` are this function's own, of the sizes passed; the
+    // process's window station handle is not closed (it is the process's, not a new one).
+    let flags = unsafe {
+        let mut f: USEROBJECTFLAGS = std::mem::zeroed();
+        let mut needed = 0u32;
+        let station = GetProcessWindowStation();
+        (!station.is_null()
+            && GetUserObjectInformationW(
+                station,
+                UOI_FLAGS,
+                (&mut f as *mut USEROBJECTFLAGS).cast(),
+                size_of::<USEROBJECTFLAGS>() as u32,
+                &mut needed,
+            ) != 0)
+            .then_some(f.dwFlags)
+    };
+    station_refusal(flags)?;
+    let mut in_job = 0;
+    // SAFETY: this process's pseudo-handle; a null job asks about any job; `in_job` is this function's own.
+    if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) } == 0 {
+        return Err(Error::Load(format!(
+            "this process's job could not be read: {:?}",
+            last_error()
+        )));
+    }
+    if in_job == 0 {
+        return Ok(());
+    }
+    let mut r = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+        UIRestrictionsClass: 0,
+    };
+    // SAFETY: a null job is this process's job; a live structure of the class's size, this function's own.
+    let read = unsafe {
+        QueryInformationJobObject(
+            std::ptr::null_mut(),
+            JobObjectBasicUIRestrictions,
+            (&mut r as *mut JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
+            size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if read == 0 {
+        return Err(Error::Load(format!(
+            "this process's job UI limits could not be read: {:?}",
+            last_error()
+        )));
+    }
+    ui_limit_refusal(r.UIRestrictionsClass)
 }
 
 /// Whether `hwnd` is a live window of this class.
@@ -220,18 +310,6 @@ unsafe extern "C" fn get_size_c(window: *mut c_void, w: *mut f64, h: *mut f64) -
     }
 }
 
-/// The host's tick, from a timer message a modal loop dispatched; never re-entered.
-fn modal_tick() {
-    if TICKING.with(Cell::get) {
-        return;
-    }
-    if let Some((tick, ctx)) = MODAL.with(Cell::get) {
-        TICKING.with(|t| t.set(true));
-        tick(ctx);
-        TICKING.with(|t| t.set(false));
-    }
-}
-
 /// A user resize in progress: the hook asks (phase 0) for the client size the dragged frame gives, and the frame is
 /// set to what it allows (the edges held still stay put).
 fn sizing(hwnd: HWND, st: &State, edge: u32, r: &mut RECT) {
@@ -298,11 +376,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return 0;
         }
-        wm::WM_TIMER if wp == DRAIN_TIMER => {
-            // `pump` swallows this timer's messages, so this one came from a modal loop.
-            modal_tick();
-            return 0;
-        }
         wm::WM_ENTERSIZEMOVE => {
             if let Some(st) = state(hwnd) {
                 st.sizing.set(true);
@@ -364,7 +437,9 @@ impl Editor {
     }
 
     /// Registers the window class (once per process). The path is ignored: there is no library to load on Windows.
+    /// Refused, with the reason, without an interactive desktop or under a job UI limit that stops editor windows.
     pub fn load_from(_path: impl AsRef<std::path::Path>) -> Result<Editor, Error> {
+        desktop_check()?;
         let atom = ATOM.get_or_init(|| {
             // SAFETY: the class structure is complete; CLASS is NUL-terminated and 'static; the module handle is this
             // executable's; IDC_ARROW is a system cursor.
@@ -401,8 +476,7 @@ impl Editor {
     }
 
     /// Delivers this thread's window messages: every waiting one, then (for `seconds` > 0) any arriving until then.
-    /// The windows' own modal-loop timer messages are swallowed here; the user's input to an editor is noted for
-    /// [`Editor::took_input`].
+    /// The user's input to an editor is noted for [`Editor::took_input`].
     pub fn pump(&self, seconds: f64) -> Result<(), Error> {
         let until = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
         loop {
@@ -410,11 +484,6 @@ impl Editor {
             unsafe {
                 let mut m: wm::MSG = std::mem::zeroed();
                 while wm::PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, wm::PM_REMOVE) != 0 {
-                    let own_timer =
-                        m.message == wm::WM_TIMER && m.wParam == DRAIN_TIMER && is_ours(m.hwnd);
-                    if own_timer && !cfg!(mutant_editor_timer_dispatched) {
-                        continue;
-                    }
                     if is_input(m.message)
                         && let Some(st) = editor_of(m.hwnd).and_then(state)
                     {
@@ -494,8 +563,6 @@ impl Editor {
             }
             return Err(e);
         }
-        // SAFETY: a window of this thread, just created.
-        unsafe { wm::SetTimer(hwnd, DRAIN_TIMER, DRAIN_MS, None) };
         Ok(Window(hwnd))
     }
 
@@ -632,11 +699,10 @@ impl Editor {
         if ok { Ok(()) } else { Err(last_error()) }
     }
 
-    /// Closes the window (its timer stopped, then destroyed).
+    /// Closes the window (destroyed).
     pub fn close(&self, w: Window) -> Result<(), Error> {
         // SAFETY: a window of this thread, closed once (`w` is consumed).
         unsafe {
-            wm::KillTimer(w.0, DRAIN_TIMER);
             if wm::DestroyWindow(w.0) == 0 {
                 return Err(last_error());
             }
@@ -647,11 +713,6 @@ impl Editor {
     /// This thread's open editor windows.
     pub fn count(&self) -> u32 {
         COUNT.with(Cell::get)
-    }
-
-    /// Sets (or clears) the tick a modal loop runs on this thread, every 10 ms while one runs.
-    pub fn set_modal_tick(&self, tick: Option<ModalTick>, ctx: usize) {
-        MODAL.with(|m| m.set(tick.map(|t| (t, ctx))));
     }
 }
 
@@ -714,39 +775,32 @@ mod tests {
         ed.close(w).unwrap();
     }
 
-    static TICKS: AtomicUsize = AtomicUsize::new(0);
-    fn tick(ctx: usize) {
-        TICKS.fetch_add(ctx, Ordering::SeqCst);
-        // A tick that sends the timer again is not re-entered.
-        let h = REENTER.with(Cell::get);
-        if !h.is_null() {
-            // SAFETY: test: the window handle the test stored in REENTER.
-            unsafe { wm::SendMessageW(h, wm::WM_TIMER, DRAIN_TIMER, 0) };
+    #[test]
+    fn no_interactive_desktop_is_refused_with_its_reason() {
+        assert!(station_refusal(Some(wm::WSF_VISIBLE as u32)).is_ok());
+        for flags in [None, Some(0)] {
+            let Err(Error::Load(why)) = station_refusal(flags) else {
+                panic!("{flags:?} is not refused");
+            };
+            assert!(why.starts_with("no interactive desktop"), "{why}");
         }
-    }
-    thread_local! {
-        static REENTER: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
     }
 
     #[test]
-    fn the_modal_tick_runs_from_a_modal_loop_only_and_is_never_reentered() {
-        let ed = ed();
-        let w = ed.open(100.0, 100.0, false, "Lab").unwrap();
-        ed.set_modal_tick(Some(tick), 1);
-        REENTER.with(|r| r.set(w.0));
-        let before = TICKS.load(Ordering::SeqCst);
-        // A timer message dispatched by another loop (as a modal loop does) runs the tick, once.
-        // SAFETY: test: a window of this thread.
-        unsafe { wm::SendMessageW(w.0, wm::WM_TIMER, DRAIN_TIMER, 0) };
-        assert_eq!(TICKS.load(Ordering::SeqCst), before + 1);
-        // The pump swallows the timer: no tick from inside the host's own loop.
-        // SAFETY: test: a window of this thread.
-        unsafe { wm::PostMessageW(w.0, wm::WM_TIMER, DRAIN_TIMER, 0) };
-        ed.pump(0.0).unwrap();
-        assert_eq!(TICKS.load(Ordering::SeqCst), before + 1);
-        REENTER.with(|r| r.set(std::ptr::null_mut()));
-        ed.set_modal_tick(None, 0);
-        ed.close(w).unwrap();
+    fn a_job_ui_limit_that_stops_windows_is_refused_by_name_and_others_pass() {
+        // Clipboard reads and writes, system parameters, display settings, logoff: not a window's needs.
+        assert!(ui_limit_refusal(0).is_ok());
+        assert!(ui_limit_refusal(0x2 | 0x4 | 0x8 | 0x10 | 0x80).is_ok());
+        let Err(Error::Load(why)) =
+            ui_limit_refusal(JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_GLOBALATOMS)
+        else {
+            panic!("not refused");
+        };
+        assert_eq!(
+            why,
+            "this process's job forbids editor windows: JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_GLOBALATOMS"
+        );
+        assert!(ui_limit_refusal(JOB_OBJECT_UILIMIT_DESKTOP).is_err());
     }
 
     #[test]

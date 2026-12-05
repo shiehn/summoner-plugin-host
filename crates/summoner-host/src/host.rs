@@ -886,6 +886,10 @@ fn load_editor(ui: &mut Ui) -> Result<(), String> {
             Ok(())
         }
         Err(e) => {
+            // Windows has no editor library (the windows are this binary's own): the refusal's reason alone.
+            #[cfg(windows)]
+            let why = format!("the editor windows: {e:?}");
+            #[cfg(not(windows))]
             let why = format!("the editor dylib {path}: {e:?}");
             ui.load_failed = Some(why.clone());
             Err(why)
