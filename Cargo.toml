@@ -27,10 +27,10 @@ summoner-probe-bin = { path = "crates/summoner-probe-bin" }
 summoner-testproc = { path = "crates/summoner-testproc" }
 summoner-host = { path = "crates/summoner-host" }
 orrery-time = { git = "https://github.com/shiehn/orrery-musical-time.git", rev = "bc72bc1bbd4cd2b2f8ce51d4aecc03787f8e0f4d" }
-runecraft-contracts = { git = "https://github.com/shiehn/runecraft-audio-core.git", rev = "9ca29a5bfacf9f5c328cf1217799661a5b442956" }
-runecraft-ipc = { git = "https://github.com/shiehn/runecraft-audio-core.git", rev = "9ca29a5bfacf9f5c328cf1217799661a5b442956" }
-runecraft-log = { git = "https://github.com/shiehn/runecraft-audio-core.git", rev = "9ca29a5bfacf9f5c328cf1217799661a5b442956" }
-runecraft-rt = { git = "https://github.com/shiehn/runecraft-audio-core.git", rev = "9ca29a5bfacf9f5c328cf1217799661a5b442956" }
+runecraft-contracts = { git = "https://github.com/shiehn/runecraft-audio-core.git", rev = "b56a827cce81a2ec481df244825c4de9ba2d95b7" }
+runecraft-ipc = { git = "https://github.com/shiehn/runecraft-audio-core.git", rev = "b56a827cce81a2ec481df244825c4de9ba2d95b7" }
+runecraft-log = { git = "https://github.com/shiehn/runecraft-audio-core.git", rev = "b56a827cce81a2ec481df244825c4de9ba2d95b7" }
+runecraft-rt = { git = "https://github.com/shiehn/runecraft-audio-core.git", rev = "b56a827cce81a2ec481df244825c4de9ba2d95b7" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
