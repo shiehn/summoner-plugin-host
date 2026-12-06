@@ -13,6 +13,12 @@
 mod fswatch_v2;
 #[path = "../../../testkit/plugins/lab_plugins.rs"]
 mod lab_plugins;
+#[cfg(target_os = "macos")]
+#[path = "support/scan_recorders/macos.rs"]
+mod scan_recorders;
+#[cfg(not(target_os = "macos"))]
+#[path = "support/scan_recorders/unrecorded.rs"]
+mod scan_recorders;
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -41,12 +47,6 @@ fn plugin(rel: impl AsRef<str>) -> PathBuf {
         .fold(plugins(), |p, c| p.join(c))
 }
 
-/// The lookups every lab process makes at start-up (the VST3 baseline, transcripts/vst3-lookwatch).
-const START_UP: &[&str] = &[
-    "com.apple.logd",
-    "com.apple.system.notification_center",
-    "com.apple.system.opendirectoryd.libinfo",
-];
 /// An AU scan adds AudioToolbox's registrar (expected) and its CFPreferences read (accepted).
 const AU: &[&str] = &[
     "com.apple.audio.AudioComponentRegistrar",
@@ -59,13 +59,7 @@ const AU: &[&str] = &[
 /// uses this.
 #[allow(dead_code)]
 const LOAD_FAILURE: &[&str] = &["com.apple.cfprefsd.agent", "com.apple.cfprefsd.daemon"];
-/// No scan touches a plugin folder (the fswatch recorder's lines; the probe's argument is not a syscall).
-const FOLDERS: &[&str] = &["Library/Audio/Plug-Ins", "/System/Library/Components"];
-
-static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// One scan process under the file-access and lookup recorders. Every lookup must be a start-up one or in `allowed`,
-/// and no file access may name a plugin folder.
+/// Run one scan in a scratch HOME, with file-access and lookup recording on macOS.
 fn run(bundle: &Path, allowed: &[&str], args: &[&str]) -> Output {
     // Canonical (no `..`): the probe writes under this HOME, and a write through `..` is a STOP.
     let base = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -74,69 +68,13 @@ fn run(bundle: &Path, allowed: &[&str], args: &[&str]) -> Output {
         .unwrap();
     let home = base.join("scan-test-home");
     std::fs::create_dir_all(&home).unwrap();
-    let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (fs, look) = (
-        home.join(format!("fs-{}-{n}.log", std::process::id())),
-        home.join(format!("look-{}-{n}.log", std::process::id())),
-    );
-    let recorders = format!(
-        "{}:{}",
-        plugin("libsummoner_lab_fswatch.dylib").display(),
-        plugin("libsummoner_lab_lookwatch.dylib").display()
-    );
-    let out = Command::new(env!("CARGO_BIN_EXE_summoner-scan-probe"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_summoner-scan-probe"));
+    command
         .arg(bundle)
         .args(args)
         .env("HOME", &home)
-        .env("CFFIXED_USER_HOME", &home)
-        .env("SUMMONER_LAB_DEATH", "kill")
-        .env("DYLD_INSERT_LIBRARIES", recorders)
-        .env("SUMMONER_FSWATCH_LOG", &fs)
-        .env("SUMMONER_LOOKWATCH_LOG", &look)
-        .output()
-        .unwrap();
-    let (fs_text, look_text) = (
-        fswatch_v2::read_log(&fs),
-        // Written at the first lookup: a scan refused before any has none (the ok scans are the positive control).
-        std::fs::read_to_string(&look).unwrap_or_default(),
-    );
-    let _ = (std::fs::remove_file(&fs), std::fs::remove_file(&look));
-    if String::from_utf8_lossy(&out.stdout).contains(r#""outcome":"ok""#) {
-        assert!(
-            !look_text.is_empty() && !fs_text.is_empty(),
-            "{}: the recorders saw nothing of an ok scan (not injected?)",
-            bundle.display()
-        );
-    }
-    // No probe run ever reaches the WindowServer.
-    assert!(
-        !look_text.contains("windowserver"),
-        "{}: a WindowServer lookup (a STOP):\n{look_text}",
-        bundle.display()
-    );
-    for l in look_text.lines() {
-        let service = l.rsplit(' ').next().unwrap_or("");
-        assert!(
-            START_UP.contains(&service) || allowed.contains(&service),
-            "{}: a new lookup (a STOP): {l}",
-            bundle.display()
-        );
-    }
-    let recs = fswatch_v2::parse(&fs_text); // strict: an old-format log panics
-    let u = fswatch_v2::stops(&recs);
-    assert!(
-        u.is_empty(),
-        "{}: the recorder's STOPs (the shared rules): {u:?}",
-        bundle.display()
-    );
-    for l in fs_text.lines() {
-        assert!(
-            !FOLDERS.iter().any(|f| l.contains(f)),
-            "{}: a plugin folder touched: {l}",
-            bundle.display()
-        );
-    }
-    out
+        .env("SUMMONER_LAB_DEATH", "kill");
+    scan_recorders::run(&mut command, bundle, &home, allowed)
 }
 
 fn report(bundle: &Path, allowed: &[&str]) -> Value {
