@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(super) use summoner_sys::images::try_loaded as loaded;
 
 #[cfg(target_os = "macos")]
