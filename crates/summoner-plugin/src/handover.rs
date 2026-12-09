@@ -458,6 +458,7 @@ pub struct Taken<'a, P> {
     pub waited: std::time::Duration,
 }
 
+#[cfg(not(loom))]
 impl<'a, P> Taken<'a, P> {
     /// A value of these fields. The struct is `#[non_exhaustive]`: a field added later is optional and starts
     /// at its default here.
