@@ -4032,9 +4032,9 @@ mod scan_mode {
                                 #[cfg(unix)]
                                 None if act == "crashlog" => End::CrashLog(p),
                                 #[cfg(windows)]
-                                None if act == "crashlog" => {
-                                    usage("crashlog@<phase>: Unix only (it writes the macOS crash-log path)")
-                                }
+                                None if act == "crashlog" => usage(
+                                    "crashlog@<phase>: Unix only (it writes the macOS crash-log path)",
+                                ),
                                 _ => usage(&format!("unknown end {v:?}")),
                             }
                         }
@@ -4121,7 +4121,13 @@ mod scan_mode {
     }
 
     #[cfg_attr(windows, allow(unused_variables))]
-    pub fn run(args: &[String], first: usize, sock: Writer, mut rx: transport::Rx, parent: Parent) -> ! {
+    pub fn run(
+        args: &[String],
+        first: usize,
+        sock: Writer,
+        mut rx: transport::Rx,
+        parent: Parent,
+    ) -> ! {
         if !LAB_DEATH_KILL.load(Ordering::Relaxed) {
             usage("the scan mode runs only with SUMMONER_LAB_DEATH=kill");
         }
@@ -4152,7 +4158,9 @@ mod scan_mode {
         let (head_ok, want) = (
             first == 3
                 && args.get(at..at + 3).is_some_and(|h| {
-                    h[0] == "--scan" && h[1] == "--parent-pid" && h[2].parse::<u32>().is_ok_and(|p| p > 0)
+                    h[0] == "--scan"
+                        && h[1] == "--parent-pid"
+                        && h[2].parse::<u32>().is_ok_and(|p| p > 0)
                 }),
             "[<channel pipe>, <stderr pipe>, \"--scan\", \"--parent-pid\", <pid>]".to_string(),
         );

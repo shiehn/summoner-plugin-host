@@ -90,7 +90,12 @@ fn the_gain_class(gain: &Path) {
 /// (b) `exit:2@hello`: the usage exit is the host application's fault, never a strike.
 fn a_usage_exit_is_a_host_fault(gain: &Path) {
     let r = scan("end=exit:2@hello", gain, None);
-    assert_eq!(r.end, ScanEnd::HostFault { exit_code: 2 }, "stderr {:?}", r.stderr.text());
+    assert_eq!(
+        r.end,
+        ScanEnd::HostFault { exit_code: 2 },
+        "stderr {:?}",
+        r.stderr.text()
+    );
     assert!(!r.end.is_strike());
 }
 
@@ -103,8 +108,14 @@ fn a_kill_is_a_crash(gain: &Path) {
 
 /// (d) `sleep-ms=` past the step deadline (100 ms here), then the step deadline's exit 75: a step timeout.
 fn a_slow_step_is_a_step_timeout(gain: &Path) {
-    let r = scan("sleep-ms=300,end=exit:75@receipt", gain, Some(Duration::from_millis(100)));
-    let step = ScanEnd::Verdict(ScanResult::Timeout { kind: TimeoutKind::Step });
+    let r = scan(
+        "sleep-ms=300,end=exit:75@receipt",
+        gain,
+        Some(Duration::from_millis(100)),
+    );
+    let step = ScanEnd::Verdict(ScanResult::Timeout {
+        kind: TimeoutKind::Step,
+    });
     assert_eq!(r.end, step, "stderr {:?}", r.stderr.text());
     assert!(r.elapsed >= Duration::from_millis(300), "{:?}", r.elapsed);
 }
@@ -121,8 +132,17 @@ fn kill_if_kills_only_a_matching_path(gain: &Path, doomed: &Path) {
 fn a_unix_only_knob_is_a_usage_exit_on_windows(gain: &Path) {
     let r = scan("grandchild=1", gain, None);
     if cfg!(windows) {
-        assert_eq!(r.end, ScanEnd::HostFault { exit_code: 2 }, "stderr {:?}", r.stderr.text());
-        assert!(r.stderr.text().contains("grandchild=: Unix only"), "{:?}", r.stderr.text());
+        assert_eq!(
+            r.end,
+            ScanEnd::HostFault { exit_code: 2 },
+            "stderr {:?}",
+            r.stderr.text()
+        );
+        assert!(
+            r.stderr.text().contains("grandchild=: Unix only"),
+            "{:?}",
+            r.stderr.text()
+        );
     } else {
         assert_eq!(ok_classes(&r).len(), 1);
     }
