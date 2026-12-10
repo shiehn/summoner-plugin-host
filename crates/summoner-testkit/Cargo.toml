@@ -23,13 +23,23 @@ summoner-sys.workspace = true
 
 [dev-dependencies]
 runecraft-contracts.workspace = true
+# The scan supervisor the fake's scan mode is tested under (tests/scan_mode_supervisor.rs).
+summoner-scan.workspace = true
 
 [[test]]
 name = "supervisor_park_cache"
 harness = false
 
+# The scan supervisor against the fake's scan mode, on every OS: its own binary is the scan child too.
+[[test]]
+name = "scan_mode_supervisor"
+harness = false
+
 # The fake host's parent watch (src/fake_host.rs): mutant_fake_parent_read_late (the parent read after set-up) and
 # mutant_fake_parent_launchd_alive (launchd as the parent not gone) each fail the host application's orphan-watch before-main
 # cases (RUSTFLAGS="--cfg <mutant>" in a separate target dir; never in a normal build).
+# The fake's Windows scan mode: mutant_fake_scan_kill_exits_zero (the Windows kill knobs exit 0) and
+# mutant_fake_scan_ignores_pipes (the Windows scan mode skips the pipe arguments) each fail tests/scan_mode_supervisor.rs
+# on Windows.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mutant_fake_parent_read_late)", "cfg(mutant_fake_parent_launchd_alive)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mutant_fake_parent_read_late)", "cfg(mutant_fake_parent_launchd_alive)", "cfg(mutant_fake_scan_kill_exits_zero)", "cfg(mutant_fake_scan_ignores_pipes)"] }

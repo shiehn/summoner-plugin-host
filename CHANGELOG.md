@@ -2,6 +2,27 @@
 
 Summoner is pre-1.0: a minor release may change the public API. Each such change is listed here.
 
+## 0.4.2
+
+### Added
+
+- `summoner-testkit` on Windows: the fake host's scan mode (`--scan`) runs under the scan supervisor
+  (`summoner_scan::scan`). Its argv is the channel and stderr pipe names, then `--scan --parent-pid <pid>` and the
+  same optional flags, checked as on unix (a wrong argv is exit 2; a `hello` that does not say `fds: 0` exit 4); the
+  conversation is the same, over the same channel layer; the parent watch is the kill-on-close job rule the live mode
+  uses. Every `SUMMONER_FAKE_SCAN` knob works there except `escapee=1`, `escapee-socket=1`, `grandchild=1` and
+  `crashlog@<phase>`, which stay unix only (on Windows a script naming one is a usage exit naming the knob). On
+  Windows `kill@<phase>`, `kill-if=` and `end=midframe` end the child with `terminate_self(9)`, which the supervisor
+  reports as `Crashed { exit_code: Some(9) }` (unix: `Crashed { os_code: Signal(9) }`; both are crashes), and
+  `class=gain` describes the lab gain's Windows VST3 class. Unix behaviour is unchanged.
+
+### Tests and CI
+
+- `summoner-testkit/tests/scan_mode_supervisor.rs` runs the scan supervisor against the fake's scan mode on every OS
+  (the gain class, a usage exit as a host fault, a kill as a crash per OS, a step timeout, `kill-if=`, a Unix-only
+  knob); `summoner-scan` is a dev-dependency of `summoner-testkit`. Its mutants, `mutant_fake_scan_kill_exits_zero`
+  and `mutant_fake_scan_ignores_pipes`, each turn it red on Windows.
+
 ## Unreleased
 
 ### Added

@@ -167,6 +167,22 @@
 //!   close-on-exec), as a plugin's helper that forked with fd 3 would hold it: the socket stays open after the leader
 //!   dies, so the supervisor's reader sees no EOF (the drain's bound, branch `scan-drain`).
 //!
+//! **The scan mode on Windows** (the same conversation over the existing channel layer): the supervisor passes the
+//! channel and stderr pipe names first, as the live mode reads them, then `--scan --parent-pid <pid>` and the same
+//! optional flags; the argv must be exactly that (`<pid>` a process id) and `hello` must say `fds: 0`, else it exits
+//! 2 / 4. The parent watch is the kill-on-close job rule the live mode uses: outside such a job the fake exits 3
+//! before it touches the pipe, and the supervisor's death closes the job, which ends it. Every knob above works, with
+//! these Windows meanings: `kill@<phase>`, `kill-if=` and `midframe` end the process with
+//! `runecraft_ipc::process::windows::terminate_self(9)` (`die`, the code of the fake's other lab deaths there), which
+//! the Windows supervisor reports as `Crashed { exit_code: Some(9) }` where unix reports the SIGKILL as
+//! `Crashed { os_code: Signal(9) }` (both are crashes, and strikes); `hang@<phase>` sleeps until the job ends it;
+//! `class=gain` names the lab gain's Windows VST3 class id. Four knobs stay unix only, and a Windows script that
+//! names one is a usage exit 2 whose message names the knob and says "Unix only":
+//! - `escapee=1` / `escapee-socket=1` (and `--scan-escapee`): a member of a no-breakaway job cannot leave it, and a
+//!   process started outside the job is not observable to the supervisor on Windows, so there is no escapee to model;
+//! - `grandchild=1`: it starts `/bin/sleep`, and no scan test needs a Windows twin today;
+//! - `crashlog@<phase>`: it writes the macOS crash-log path.
+//!
 //! **The lab's death switch** (shared with the plugin host): [`DEATH_SWITCH_ENV`] `=kill`, read once
 //! at the start of `main`. Set (to exactly `kill`), every death knob above (`crash-load`, the crash parameter, the
 //! `CRASH` state) ends the process with SIGKILL on itself (`die`) instead of `abort()`, so a test that needs only "the
@@ -185,8 +201,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::fd::{AsFd, OwnedFd};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -595,8 +609,7 @@ fn body_knob(body: &str, name: &str) -> Option<String> {
     Some(body[i..j].to_string())
 }
 
-/// A VST3 class as a factory scan reports it: created, stereo in and out (the scan mode's, unix only).
-#[cfg(unix)]
+/// A VST3 class as a factory scan reports it: created, stereo in and out (the scan mode's).
 fn fake_vst3_class(path: &str, name: &str, class_id: &str, cats: &[&str]) -> codec::ScanClass {
     codec::ScanClass::Vst3({
         let mut msg = summoner_proto::plugin::Vst3Class::default();
@@ -1086,7 +1099,7 @@ fn refuse_outside_a_kill_on_close_job() {
 }
 
 /// The whole fake host program: the scan mode (`--scan`), the escapee, or the live child on descriptor 3 (the
-/// module docs). On Windows the live child only, on the pipe its first argument names.
+/// module docs). On Windows the live child or the scan mode, on the pipes its first two arguments name (no escapee).
 pub fn main() {
     // Windows: the stderr pipe (the second argument) first, so every later line reaches the supervisor; then the job
     // rule; the flags follow the two pipe names.
@@ -1134,7 +1147,6 @@ pub fn main() {
         Ordering::Relaxed,
     );
     let mut opts = Opts::default();
-    #[cfg(unix)]
     let mut scan = false;
     let args: Vec<String> = std::env::args().collect();
     let mut i = first;
@@ -1221,12 +1233,7 @@ pub fn main() {
                 };
                 opts.flood = Some(f);
             }
-            #[cfg(unix)]
             "--scan" => scan = true,
-            // The scan double drives a unix socket (its knobs: descriptors, sessions, process groups); a Windows scan
-            // double is a later step. Refused, never pretended.
-            #[cfg(windows)]
-            "--scan" => usage_exit("--scan: the fake's scan mode is unix only"),
             "--crash-log" => {
                 i += 1;
                 let d = crash_log_arg(args.get(i));
@@ -1253,13 +1260,15 @@ pub fn main() {
     let writer: Writer = Arc::new(Mutex::new(tx));
     // Route B: take slot 0 and clear the registration before anything else.
     let slot0 = runecraft_ipc::bridge::take_registered_port();
-    #[cfg(unix)]
     if scan {
         // A scan child takes slot 0 and drops it (a mach port: a drop on macOS only).
         #[cfg(target_os = "macos")]
         drop(slot0);
-        drop(writer);
-        scan_mode::run(&args, sock, parent);
+        // The conversation writes through the writer (unix: the socket's clone, the same socket as before).
+        #[cfg(unix)]
+        scan_mode::run(&args, first, writer, sock, parent);
+        #[cfg(windows)]
+        scan_mode::run(&args, first, writer, sock, ());
     }
     let slot0 = if opts.ignore_slot0 { None } else { slot0 };
     let own_rx = MachReceive::new().ok().map(Arc::new);
@@ -3795,11 +3804,29 @@ fn chain_thread(
     }
 }
 
-/// The scan mode (the module docs): `summoner_scan::scan`'s test double of host's scan child. Unix only (`--scan`
-/// is refused on Windows).
-#[cfg(unix)]
+/// The scan mode (the module docs): `summoner_scan::scan`'s test double of host's scan child, on unix over the socket
+/// on descriptor 3, on Windows over the named pipes the supervisor passes first.
 mod scan_mode {
     use super::*;
+
+    /// The parent the argv check and the parent watch compare against: unix's entry parent.
+    #[cfg(unix)]
+    pub(super) type Parent = EntryParent;
+    /// On Windows the parent rule is the kill-on-close job's (`refuse_outside_a_kill_on_close_job`, checked in
+    /// `main` before the pipe is touched): no parent value is carried.
+    #[cfg(windows)]
+    pub(super) type Parent = ();
+
+    /// The lab gain's VST3 class id as its macOS build reports it (`class=gain` on unix).
+    #[cfg(unix)]
+    const LAB_GAIN_VST3_CLASS_ID: &str = "5341534c4c4142010000005000000000";
+    /// The lab gain's VST3 class id as its Windows build reports it (`class=gain` on Windows). Source: the lab gain's
+    /// `FUID` (`SASL`, `LAB\x01`, 0x50, 0) as the Windows VST3 shim reports it: the SDK keeps it in COM field order there
+    /// (Data1, Data2 and Data3 little-endian), and `summoner-sys` converts a factory's class ids to the canonical byte
+    /// order on the way out (CHANGELOG, Unreleased, Fixed), so its 16 bytes are the macOS id's. Its own constant, so
+    /// this double and a Windows index agree in one place should the Windows build ever report otherwise.
+    #[cfg(windows)]
+    const LAB_GAIN_VST3_CLASS_ID: &str = "5341534c4c4142010000005000000000";
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Phase {
@@ -3821,6 +3848,8 @@ mod scan_mode {
         Exit(i32, Phase),
         Kill(Phase),
         Hang(Phase),
+        /// Unix only (the module docs).
+        #[cfg(unix)]
         CrashLog(Phase),
     }
 
@@ -3833,18 +3862,21 @@ mod scan_mode {
         /// `end=aucodes`: `failed {reason: auCodes}` with the classes as the good siblings.
         au_codes_failed: bool,
         stderr: usize,
+        #[cfg(unix)]
         grandchild: bool,
+        #[cfg(unix)]
         escapee: bool,
+        #[cfg(unix)]
         escapee_socket: bool,
         oversize: bool,
         /// `flood=<n>:<bytes>`: (frames, blob bytes each).
         flood: Option<(usize, usize)>,
-        /// `class=gain`: an `ok` describes the bundle as the lab gain's class (the class-id vectors), named by the
-        /// bundle's stem, so the host application's index keys it.
+        /// `class=gain`: an `ok` describes the bundle as the lab gain's class (this OS's `LAB_GAIN_VST3_CLASS_ID`),
+        /// named by the bundle's stem, so the host application's index keys it.
         class_gain: bool,
         /// `protocol=<u32>`: the `hello` reply's protocol in place of `ABI_VERSION` (a 3.4 scan child).
         protocol: Option<u32>,
-        /// `kill-if=<text>`: a scan whose path contains it dies by SIGKILL after the receipt (a crash, a strike).
+        /// `kill-if=<text>`: a scan whose path contains it dies (`kill`) after the receipt (a crash, a strike).
         kill_if: Option<String>,
         /// `sleep-ms=<n>` (at most 5000): after the receipt, before `scanned` (a slow probe, for a cancel).
         sleep_ms: u64,
@@ -3853,6 +3885,34 @@ mod scan_mode {
     fn usage(why: &str) -> ! {
         runecraft_rt::safe_eprintln!("fake-host --scan: {why}");
         std::process::exit(2);
+    }
+
+    /// The scan mode's lab death (`kill@<phase>`, `kill-if=`, `midframe`): `die` under the death switch the mode
+    /// requires, so SIGKILL on itself on unix and `terminate_self(9)` on Windows (the Windows supervisor reports that as
+    /// `Crashed { exit_code: Some(9) }`, unix as `Crashed { os_code: Signal(9) }`: both are crashes). Under
+    /// `--cfg mutant_fake_scan_kill_exits_zero` (never in a normal build) the Windows kill exits 0 instead.
+    fn kill() -> ! {
+        #[cfg(windows)]
+        if cfg!(mutant_fake_scan_kill_exits_zero) {
+            std::process::exit(0);
+        }
+        die()
+    }
+
+    /// Where `--scan` stands in the argv: `first` (after the two pipe names on Windows, 1 on unix). Under
+    /// `--cfg mutant_fake_scan_ignores_pipes` (never in a normal build) the Windows scan mode reads from 1, as if no
+    /// pipe names came first, so its argv check fails.
+    fn flags_at(first: usize) -> usize {
+        if cfg!(all(windows, mutant_fake_scan_ignores_pipes)) {
+            1
+        } else {
+            first
+        }
+    }
+
+    /// A separator in a scanned path: `/`, and on Windows `\` too.
+    fn is_sep(c: char) -> bool {
+        c == '/' || (cfg!(windows) && c == '\\')
     }
 
     fn phase(p: &str) -> Phase {
@@ -3871,8 +3931,11 @@ mod scan_mode {
             classes: 0,
             au_codes_failed: false,
             stderr: 0,
+            #[cfg(unix)]
             grandchild: false,
+            #[cfg(unix)]
             escapee: false,
+            #[cfg(unix)]
             escapee_socket: false,
             oversize: false,
             flood: None,
@@ -3886,9 +3949,17 @@ mod scan_mode {
             let (k, v) = item.split_once('=').unwrap_or((item, ""));
             match k {
                 "stderr" => sc.stderr = v.parse().unwrap_or_else(|_| usage("stderr=<n>")),
+                #[cfg(unix)]
                 "grandchild" => sc.grandchild = v == "1",
+                #[cfg(unix)]
                 "escapee" => sc.escapee = v == "1",
+                #[cfg(unix)]
                 "escapee-socket" => sc.escapee_socket = v == "1",
+                // Unix only (the module docs): a Windows script that names one is a usage exit.
+                #[cfg(windows)]
+                "grandchild" | "escapee" | "escapee-socket" => usage(&format!(
+                    "{k}=: Unix only (the module docs: on Windows no escapee or /bin/sleep grandchild to model)"
+                )),
                 "oversize" => sc.oversize = v == "1",
                 "class" if v == "gain" => sc.class_gain = true,
                 "form" => {
@@ -3958,7 +4029,12 @@ mod scan_mode {
                                 ),
                                 None if act == "kill" => End::Kill(p),
                                 None if act == "hang" => End::Hang(p),
+                                #[cfg(unix)]
                                 None if act == "crashlog" => End::CrashLog(p),
+                                #[cfg(windows)]
+                                None if act == "crashlog" => {
+                                    usage("crashlog@<phase>: Unix only (it writes the macOS crash-log path)")
+                                }
                                 _ => usage(&format!("unknown end {v:?}")),
                             }
                         }
@@ -3970,8 +4046,9 @@ mod scan_mode {
         sc
     }
 
-    fn put(sock: &UnixStream, frame: Vec<u8>) {
-        let _ = (&*sock).write_all(&frame);
+    /// A frame out, whole, through the conversation's writer (unix: the socket on descriptor 3; Windows: the pipe).
+    fn put(sock: &Writer, frame: Vec<u8>) {
+        send(sock, frame);
     }
 
     /// A frame with no blob, framed by hand in the frame header layout, for a meta over `MAX_META` (which the codec's
@@ -3990,6 +4067,7 @@ mod scan_mode {
     }
 
     /// host's crash log, as its handler writes it [V host `crash.rs`]: only into an existing directory.
+    #[cfg(unix)]
     fn crash_log(path: &str) -> ! {
         let report = format!(
             "{}\nSignal: SIGSEGV (11)\nPID: {}\nBacktrace:\n  0 fake frame\nplugin-op: \
@@ -4021,6 +4099,7 @@ mod scan_mode {
     }
 
     /// The end, if it is due at `at`.
+    #[cfg_attr(windows, allow(unused_variables))]
     fn act(end: &End, at: Phase, path: &str) {
         match end {
             End::Exit(n, p) if *p == at => {
@@ -4031,37 +4110,55 @@ mod scan_mode {
                 }
                 std::process::exit(*n)
             }
-            End::Kill(p) if *p == at => die(),
+            End::Kill(p) if *p == at => kill(),
             End::Hang(p) if *p == at => loop {
                 std::thread::sleep(Duration::from_secs(1));
             },
+            #[cfg(unix)]
             End::CrashLog(p) if *p == at => crash_log(path),
             _ => {}
         }
     }
 
-    pub fn run(args: &[String], sock: UnixStream, parent: EntryParent) -> ! {
+    #[cfg_attr(windows, allow(unused_variables))]
+    pub fn run(args: &[String], first: usize, sock: Writer, mut rx: transport::Rx, parent: Parent) -> ! {
         if !LAB_DEATH_KILL.load(Ordering::Relaxed) {
             usage("the scan mode runs only with SUMMONER_LAB_DEATH=kill");
         }
+        #[cfg(unix)]
         let parent = super::watched_parent(parent);
-        let want = [
-            "--scan".to_string(),
-            "--parent-pid".into(),
-            parent.pid().to_string(),
-        ];
+        // Where `--scan` stands: argument 1 on unix, after the two pipe names on Windows.
+        let at = flags_at(first);
         // `--step-ms <n>` and `--crash-log <dir>`; `--log-dir <dir>`; each at most once, after the
         // scan pair (their values were checked in `main`, the log dir by the logger).
-        let rest = args.get(4..).unwrap_or(&[]);
+        let rest = args.get(at + 3..).unwrap_or(&[]);
         let flags = ["--step-ms", "--crash-log", CHILD_LOG_DIR_FLAG];
         let tail_ok = rest.len() % 2 == 0
             && rest.chunks(2).all(|p| flags.contains(&p[0].as_str()))
             && flags
                 .iter()
                 .all(|f| rest.chunks(2).filter(|p| p[0] == *f).count() <= 1);
-        if args.len() < 4 || args[1..4] != want || !tail_ok {
+        #[cfg(unix)]
+        let (head_ok, want) = {
+            let want = [
+                "--scan".to_string(),
+                "--parent-pid".into(),
+                parent.pid().to_string(),
+            ];
+            (args.get(at..at + 3) == Some(&want[..]), format!("{want:?}"))
+        };
+        // Windows: the job rule stands for the parent (`main`); `<pid>` is a process id, after both pipe names.
+        #[cfg(windows)]
+        let (head_ok, want) = (
+            first == 3
+                && args.get(at..at + 3).is_some_and(|h| {
+                    h[0] == "--scan" && h[1] == "--parent-pid" && h[2].parse::<u32>().is_ok_and(|p| p > 0)
+                }),
+            "[<channel pipe>, <stderr pipe>, \"--scan\", \"--parent-pid\", <pid>]".to_string(),
+        );
+        if !head_ok || !tail_ok {
             usage(&format!(
-                "argv must be exactly {want:?} [--step-ms <n>] [--crash-log <dir>] [--log-dir <dir>], got {:?}",
+                "argv must be exactly {want} [--step-ms <n>] [--crash-log <dir>] [--log-dir <dir>], got {:?}",
                 &args[1..]
             ));
         }
@@ -4077,13 +4174,14 @@ mod scan_mode {
             );
         }
         let sc = script();
-        // The parent watch: our parent gone means exit 3 (host's orphan exit).
+        // The parent watch: our parent gone means exit 3 (host's orphan exit). On Windows it is the job's (`main`).
+        #[cfg(unix)]
         super::watch_parent(parent);
         let mut dec = codec::Decoder::new(Direction::ToChild);
         let mut buf = vec![0u8; 64 * 1024];
-        let mut fds: Vec<OwnedFd> = Vec::new();
+        let mut fds: Vec<transport::Object> = Vec::new();
         loop {
-            let n = match runecraft_ipc::uds::recv_with_fds(&sock, &mut buf, &mut fds) {
+            let n = match transport::receive(&mut rx, &mut buf, &mut fds) {
                 Ok(0) | Err(_) => std::process::exit(0),
                 Ok(n) => n,
             };
@@ -4155,7 +4253,7 @@ mod scan_mode {
                         runecraft_rt::safe_eprintln!("fake-scan: probing {}", s.path());
                         if sc.kill_if.as_deref().is_some_and(|k| s.path().contains(k)) {
                             runecraft_rt::safe_eprintln!("fake-scan: kill-if matched {}", s.path());
-                            die();
+                            kill();
                         }
                         if sc.sleep_ms > 0 {
                             std::thread::sleep(Duration::from_millis(sc.sleep_ms));
@@ -4172,6 +4270,7 @@ mod scan_mode {
                             }
                             let _ = err.write_all(b"fake-scan: stderr end\n");
                         }
+                        #[cfg(unix)]
                         if sc.grandchild {
                             match std::process::Command::new("/bin/sleep").arg("30").spawn() {
                                 Ok(c) => runecraft_rt::safe_eprintln!(
@@ -4184,12 +4283,13 @@ mod scan_mode {
                                 }
                             }
                         }
+                        #[cfg(unix)]
                         if sc.escapee {
                             let me = std::env::current_exe().unwrap_or_default();
                             let mut cmd = std::process::Command::new(me);
                             cmd.arg("--scan-escapee");
                             if sc.escapee_socket {
-                                match sock.try_clone() {
+                                match rx.try_clone() {
                                     Ok(c) => {
                                         cmd.stdin(std::process::Stdio::from(OwnedFd::from(c)));
                                     }
@@ -4225,7 +4325,7 @@ mod scan_mode {
                                 "fake-scan: flooding {n} frames of {bytes} blob bytes"
                             );
                             for _ in 0..n {
-                                let _ = (&sock).write_all(&frame);
+                                put(&sock, frame.clone());
                             }
                             runecraft_rt::safe_eprintln!("fake-scan: flood sent");
                         }
@@ -4269,7 +4369,7 @@ mod scan_mode {
                             } else if sc.class_gain && s.format() == codec::ScanFormat::Au {
                                 let stem = s
                                     .path()
-                                    .rsplit('/')
+                                    .rsplit(is_sep)
                                     .next()
                                     .and_then(|n| n.strip_suffix(".component"))
                                     .unwrap_or("fake")
@@ -4290,7 +4390,7 @@ mod scan_mode {
                             } else if sc.class_gain {
                                 let stem = s
                                     .path()
-                                    .rsplit('/')
+                                    .rsplit(is_sep)
                                     .next()
                                     .and_then(|n| n.strip_suffix(".vst3"))
                                     .unwrap_or("fake")
@@ -4298,7 +4398,7 @@ mod scan_mode {
                                 let mut c = fake_vst3_class(
                                     s.path(),
                                     &stem,
-                                    "5341534c4c4142010000005000000000",
+                                    LAB_GAIN_VST3_CLASS_ID,
                                     &["Fx"],
                                 );
                                 if let codec::ScanClass::Vst3(v) = &mut c {
@@ -4326,7 +4426,7 @@ mod scan_mode {
                             put(&sock, whole[..whole.len() / 2].to_vec());
                             match code {
                                 Some(n) => std::process::exit(n),
-                                None => die(),
+                                None => kill(),
                             }
                         } else if sc.end == End::Malformed {
                             let meta = br#"{"format":"vst3","path":"#;
