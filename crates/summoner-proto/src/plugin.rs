@@ -326,7 +326,9 @@ impl PluginKey {
             }
             Ok(PluginKey::Au { codes })
         } else {
-            Err(key_bad("a key starts with \"vst3:\" or \"au:\", in lowercase, with nothing before it"))
+            Err(key_bad(
+                "a key starts with \"vst3:\" or \"au:\", in lowercase, with nothing before it",
+            ))
         }
     }
 
@@ -385,7 +387,10 @@ fn key_digits(what: &str, digits: &str, n: usize) -> Result<(), String> {
         }));
     }
     if digits.len() != n {
-        return Err(key_bad(format!("{what} has {} digits, not {n}", digits.len())));
+        return Err(key_bad(format!(
+            "{what} has {} digits, not {n}",
+            digits.len()
+        )));
     }
     Ok(())
 }
@@ -1319,7 +1324,8 @@ mod tests {
     }
 
     const KEY_CLASS_ID: [u8; 16] = [
-        0x53, 0x41, 0x53, 0x4c, 0x4c, 0x41, 0x42, 0x01, 0x00, 0x00, 0x00, 0x50, 0x00, 0x00, 0x00, 0x00,
+        0x53, 0x41, 0x53, 0x4c, 0x4c, 0x41, 0x42, 0x01, 0x00, 0x00, 0x00, 0x50, 0x00, 0x00, 0x00,
+        0x00,
     ];
 
     /// `PluginKey::parse`'s examples, and more of what it refuses: only the two canonical forms parse. `--cfg
@@ -1366,15 +1372,24 @@ mod tests {
             ("a newline", "au:61756d75-4d6b5237-4d6b7231\n"),
             ("a non-hex letter", "vst3:5341534c4c414201000000500000000g"),
             ("a sign", "au:+1756d75-4d6b5237-4d6b7231"),
-            ("a non-ASCII character", "au:61756d7\u{e9}-4d6b5237-4d6b7231"),
+            (
+                "a non-ASCII character",
+                "au:61756d7\u{e9}-4d6b5237-4d6b7231",
+            ),
             ("nothing after vst3:", "vst3:"),
             ("nothing after au:", "au:"),
-            ("an uppercase prefix", "VST3:5341534c4c4142010000005000000000"),
+            (
+                "an uppercase prefix",
+                "VST3:5341534c4c4142010000005000000000",
+            ),
             ("no prefix", "5341534c4c4142010000005000000000"),
             ("nothing", ""),
         ] {
             let r = PluginKey::parse(text);
-            assert!(matches!(&r, Err(e) if !e.is_empty()), "{why}: {text:?}: {r:?}");
+            assert!(
+                matches!(&r, Err(e) if !e.is_empty()),
+                "{why}: {text:?}: {r:?}"
+            );
         }
     }
 
@@ -1382,14 +1397,26 @@ mod tests {
     #[test]
     fn plugin_keys_round_trip_through_their_text() {
         let keys = [
-            PluginKey::Vst3 { class_id: KEY_CLASS_ID },
+            PluginKey::Vst3 {
+                class_id: KEY_CLASS_ID,
+            },
             PluginKey::Vst3 { class_id: [0; 16] },
-            PluginKey::Vst3 { class_id: [0xff; 16] },
-            PluginKey::Vst3 { class_id: std::array::from_fn(|i| i as u8 * 17) },
-            PluginKey::Au { codes: [0x6175_6d75, 0x4d6b_5237, 0x4d6b_7231] },
-            PluginKey::Au { codes: [0x6175_6678, 0x7861_5243, 0x786c_6e41] },
+            PluginKey::Vst3 {
+                class_id: [0xff; 16],
+            },
+            PluginKey::Vst3 {
+                class_id: std::array::from_fn(|i| i as u8 * 17),
+            },
+            PluginKey::Au {
+                codes: [0x6175_6d75, 0x4d6b_5237, 0x4d6b_7231],
+            },
+            PluginKey::Au {
+                codes: [0x6175_6678, 0x7861_5243, 0x786c_6e41],
+            },
             PluginKey::Au { codes: [0; 3] },
-            PluginKey::Au { codes: [u32::MAX, 1, 0x0a0b_0c0d] },
+            PluginKey::Au {
+                codes: [u32::MAX, 1, 0x0a0b_0c0d],
+            },
         ];
         for k in keys {
             let text = k.to_text();
@@ -1416,18 +1443,60 @@ mod tests {
     /// `--cfg mutant_au_code_zero_ok` fails here.
     #[test]
     fn au_code_bytes_as_specified() {
-        assert_eq!(au_code_bytes([0x6175_6d75, 0x4d6b_5237, 0x4d6b_7231]), Ok(()));
-        assert_eq!(au_code_bytes([0x2020_2020, 0x7e7e_7e7e, 0x6175_6678]), Ok(()));
+        assert_eq!(
+            au_code_bytes([0x6175_6d75, 0x4d6b_5237, 0x4d6b_7231]),
+            Ok(())
+        );
+        assert_eq!(
+            au_code_bytes([0x2020_2020, 0x7e7e_7e7e, 0x6175_6678]),
+            Ok(())
+        );
         for (codes, bad, words) in [
-            ([0, 0x4d6b_5237, 0x4d6b_7231], 0, &["the type code", "zero"][..]),
-            ([0x6175_6d75, 0, 0x4d6b_7231], 1, &["the subtype code", "zero"][..]),
-            ([0x6175_6d75, 0x4d6b_5237, 0], 2, &["the manufacturer code", "zero"][..]),
-            ([0x6175_6d75, 0x4d6b_2c37, 0x4d6b_7231], 1, &["the subtype code", "byte 3", "','"][..]),
-            ([0x6175_6d75, 0x4d6b_5237, 0x4d6b_7201], 2, &["the manufacturer code", "byte 4", "not printable"][..]),
-            ([0x3a75_6d75, 0x4d6b_5237, 0x4d6b_7231], 0, &["the type code", "byte 1"][..]),
-            ([0x6175_6d75, 0x4d6b_522f, 0x4d6b_7231], 1, &["the subtype code", "byte 4"][..]),
-            ([0x6175_6d75, 0x4d6b_5237, 0x4d7f_7231], 2, &["the manufacturer code", "byte 2", "not printable"][..]),
-            ([0x6175_6d75, 0x4d6b_5237, 0x806b_7231], 2, &["the manufacturer code", "byte 1", "not printable"][..]),
+            (
+                [0, 0x4d6b_5237, 0x4d6b_7231],
+                0,
+                &["the type code", "zero"][..],
+            ),
+            (
+                [0x6175_6d75, 0, 0x4d6b_7231],
+                1,
+                &["the subtype code", "zero"][..],
+            ),
+            (
+                [0x6175_6d75, 0x4d6b_5237, 0],
+                2,
+                &["the manufacturer code", "zero"][..],
+            ),
+            (
+                [0x6175_6d75, 0x4d6b_2c37, 0x4d6b_7231],
+                1,
+                &["the subtype code", "byte 3", "','"][..],
+            ),
+            (
+                [0x6175_6d75, 0x4d6b_5237, 0x4d6b_7201],
+                2,
+                &["the manufacturer code", "byte 4", "not printable"][..],
+            ),
+            (
+                [0x3a75_6d75, 0x4d6b_5237, 0x4d6b_7231],
+                0,
+                &["the type code", "byte 1"][..],
+            ),
+            (
+                [0x6175_6d75, 0x4d6b_522f, 0x4d6b_7231],
+                1,
+                &["the subtype code", "byte 4"][..],
+            ),
+            (
+                [0x6175_6d75, 0x4d6b_5237, 0x4d7f_7231],
+                2,
+                &["the manufacturer code", "byte 2", "not printable"][..],
+            ),
+            (
+                [0x6175_6d75, 0x4d6b_5237, 0x806b_7231],
+                2,
+                &["the manufacturer code", "byte 1", "not printable"][..],
+            ),
         ] {
             let Err(e) = au_code_bytes(codes) else {
                 panic!("{codes:x?} passes")

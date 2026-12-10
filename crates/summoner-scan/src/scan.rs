@@ -2215,7 +2215,11 @@ mod tests {
                 Ok(()) => panic!("an end inside a frame leaves half a frame"),
             }
         }
-        for ek in [ErrorKind::BrokenPipe, ErrorKind::ConnectionAborted, ErrorKind::Other] {
+        for ek in [
+            ErrorKind::BrokenPipe,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::Other,
+        ] {
             for at_boundary in [true, false] {
                 match end_at_recv_error(&Error::from(ek), at_boundary) {
                     Err(f) => assert!(
