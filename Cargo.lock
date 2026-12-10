@@ -343,7 +343,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "summoner"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "runecraft-contracts",
  "runecraft-ipc",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-format-au"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "runecraft-log",
  "runecraft-rt",
@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-format-vst3"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "runecraft-rt",
  "serde_json",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-host"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "runecraft-contracts",
  "runecraft-ipc",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-plugin"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "loom",
  "runecraft-rt",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-probe"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-probe-bin"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-proc"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "runecraft-ipc",
  "runecraft-rt",
@@ -449,7 +449,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-proto"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "orrery-time",
  "runecraft-contracts",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-rt"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "loom",
  "orrery-time",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-scan"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "runecraft-contracts",
  "runecraft-ipc",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-sys"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cc",
  "libc",
@@ -494,11 +494,11 @@ dependencies = [
 
 [[package]]
 name = "summoner-sys-ui"
-version = "0.4.2"
+version = "0.4.3"
 
 [[package]]
 name = "summoner-testkit"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "runecraft-contracts",
  "runecraft-ipc",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "summoner-testproc"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "runecraft-rt",
  "serde_json",
