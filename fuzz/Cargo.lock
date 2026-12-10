@@ -113,7 +113,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "runecraft-contracts"
 version = "0.4.0"
-source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=a007c7e4341d2f48f86e95977f7c0d362011de53#a007c7e4341d2f48f86e95977f7c0d362011de53"
+source = "git+https://github.com/shiehn/runecraft-audio-core.git?rev=26924e384af17a60fb054072c06687f58e7b8abc#26924e384af17a60fb054072c06687f58e7b8abc"
 
 [[package]]
 name = "serde"
