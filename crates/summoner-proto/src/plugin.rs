@@ -257,6 +257,168 @@ fn au_code_values(codes: [u32; 3]) -> Result<(), String> {
     Ok(())
 }
 
+/// The Audio Unit code names, in a key's and a ref's order.
+const AU_CODE_NAMES: [&str; 3] = ["type", "subtype", "manufacturer"];
+
+/// A plug-in's own identity: a VST3 class by its class id, an Audio Unit by its three codes.
+///
+/// Its one text form ([`PluginKey::to_text`] writes it, [`PluginKey::parse`] reads it): `vst3:` and the class id's 16
+/// bytes as 32 lowercase hexadecimal digits, or `au:` and the type, subtype and manufacturer codes as three groups of
+/// 8 lowercase hexadecimal digits joined by `-`. Parsing the text of a key gives the key back, and writing a parsed
+/// key gives the text back.
+///
+/// ```
+/// use summoner_proto::plugin::PluginKey;
+/// let k = PluginKey::parse("au:61756d75-4d6b5237-4d6b7231").unwrap();
+/// assert_eq!(k, PluginKey::Au { codes: [0x6175_6d75, 0x4d6b_5237, 0x4d6b_7231] });
+/// assert_eq!(k.to_text(), "au:61756d75-4d6b5237-4d6b7231");
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PluginKey {
+    /// A VST3 class.
+    Vst3 {
+        /// The class id's 16 bytes, in the order `moduleinfo.json` writes its `CID`.
+        class_id: [u8; 16],
+    },
+    /// An Audio Unit.
+    Au {
+        /// The type, subtype and manufacturer codes, in that order.
+        codes: [u32; 3],
+    },
+}
+
+const VST3_KEY_PREFIX: &str = "vst3:";
+const AU_KEY_PREFIX: &str = "au:";
+
+impl PluginKey {
+    /// Reads a key's text: exactly `vst3:` and 32 lowercase hexadecimal digits (the class id's bytes in order, the
+    /// high half first), or `au:` and three groups of exactly 8 lowercase hexadecimal digits joined by single `-`
+    /// (the type, subtype and manufacturer codes, the first digit most significant). Anything else is `Err`, saying
+    /// what is wrong: another prefix, an uppercase digit, the wrong number of digits or groups, an empty group, any
+    /// other character, white space anywhere, nothing after the prefix. An all-zero class id and a zero code parse:
+    /// what they mean is the caller's to decide ([`au_code_bytes`] is not applied).
+    pub fn parse(text: &str) -> Result<PluginKey, String> {
+        if let Some(hex) = text.strip_prefix(VST3_KEY_PREFIX) {
+            key_digits("a VST3 key's class id", hex, 32)?;
+            let d = hex.as_bytes();
+            let mut class_id = [0u8; 16];
+            for (i, b) in class_id.iter_mut().enumerate() {
+                *b = (digit(d[2 * i]) << 4) | digit(d[2 * i + 1]);
+            }
+            Ok(PluginKey::Vst3 { class_id })
+        } else if let Some(rest) = text.strip_prefix(AU_KEY_PREFIX) {
+            if rest.is_empty() {
+                return Err(key_bad("nothing follows \"au:\""));
+            }
+            let mut groups = rest.split('-');
+            let mut codes = [0u32; 3];
+            for (code, name) in codes.iter_mut().zip(AU_CODE_NAMES) {
+                let Some(group) = groups.next() else {
+                    return Err(key_bad("an Audio Unit key has fewer than three groups"));
+                };
+                key_digits(&format!("an Audio Unit key's {name} group"), group, 8)?;
+                *code = group
+                    .bytes()
+                    .fold(0u32, |v, b| (v << 4) | u32::from(digit(b)));
+            }
+            if groups.next().is_some() {
+                return Err(key_bad("an Audio Unit key has more than three groups"));
+            }
+            Ok(PluginKey::Au { codes })
+        } else {
+            Err(key_bad("a key starts with \"vst3:\" or \"au:\", in lowercase, with nothing before it"))
+        }
+    }
+
+    /// The key's text, in the one form [`PluginKey::parse`] accepts.
+    pub fn to_text(&self) -> String {
+        match self {
+            PluginKey::Vst3 { class_id } => {
+                use std::fmt::Write as _;
+                let mut text = String::with_capacity(VST3_KEY_PREFIX.len() + 32);
+                text.push_str(VST3_KEY_PREFIX);
+                for b in class_id {
+                    let _ = write!(text, "{b:02x}");
+                }
+                text
+            }
+            PluginKey::Au { codes: [t, s, m] } => format!("{AU_KEY_PREFIX}{t:08x}-{s:08x}-{m:08x}"),
+        }
+    }
+}
+
+fn key_bad(m: impl std::fmt::Display) -> String {
+    format!("plug-in key: {m}")
+}
+
+/// One lowercase hexadecimal digit's value (`--cfg mutant_plugin_key_uppercase_ok`, never in a normal build, takes
+/// uppercase too; `plugin_key_parses_its_canonical_forms_only` fails).
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' if cfg!(mutant_plugin_key_uppercase_ok) => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// A digit [`key_digits`] has already checked.
+fn digit(b: u8) -> u8 {
+    hex_digit(b).unwrap_or(0)
+}
+
+/// `digits` is exactly `n` lowercase hexadecimal digits; else why not, naming `what`.
+fn key_digits(what: &str, digits: &str, n: usize) -> Result<(), String> {
+    if digits.is_empty() {
+        return Err(key_bad(format!("{what} is missing")));
+    }
+    for ch in digits.chars() {
+        if ch.is_ascii() && hex_digit(ch as u8).is_some() {
+            continue;
+        }
+        return Err(key_bad(if ch.is_ascii_hexdigit() {
+            format!("{what} has an uppercase hexadecimal digit: a key's digits are lowercase")
+        } else if ch.is_whitespace() {
+            format!("{what} holds white space")
+        } else {
+            format!("{what} holds a character that is not a hexadecimal digit")
+        }));
+    }
+    if digits.len() != n {
+        return Err(key_bad(format!("{what} has {} digits, not {n}", digits.len())));
+    }
+    Ok(())
+}
+
+/// The Audio Unit code rule: `Ok` when each of the three codes is non-zero and each of its four bytes (high byte
+/// first) is printable ASCII (`0x20..=0x7e`) and none of `,` `:` `/`. Else `Err`, naming the code (type, subtype or
+/// manufacturer), the byte and why; never the code's value. `--cfg mutant_au_code_zero_ok` (never in a normal
+/// build) lets a zero code pass; `au_code_bytes_as_specified` fails.
+pub fn au_code_bytes(codes: [u32; 3]) -> Result<(), String> {
+    for (v, name) in codes.into_iter().zip(AU_CODE_NAMES) {
+        if v == 0 {
+            if cfg!(mutant_au_code_zero_ok) {
+                continue;
+            }
+            return Err(format!("Audio Unit codes: the {name} code is zero"));
+        }
+        for (k, b) in v.to_be_bytes().into_iter().enumerate() {
+            let at = k + 1;
+            if !(0x20..=0x7e).contains(&b) {
+                return Err(format!(
+                    "Audio Unit codes: the {name} code's byte {at} of 4 (high byte first) is not printable ASCII"
+                ));
+            }
+            if matches!(b, b',' | b':' | b'/') {
+                return Err(format!(
+                    "Audio Unit codes: the {name} code's byte {at} of 4 (high byte first) is one of ',' ':' '/'"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_path(p: &str, ext: &str) -> Result<(), String> {
     if !absolute_bundle_path(p) || p.contains('\0') {
         return Err(bad("path is not absolute"));
@@ -1153,6 +1315,131 @@ mod tests {
             ),
         ] {
             assert!(serde_json::from_str::<ScanClass>(s).is_err(), "{s}");
+        }
+    }
+
+    const KEY_CLASS_ID: [u8; 16] = [
+        0x53, 0x41, 0x53, 0x4c, 0x4c, 0x41, 0x42, 0x01, 0x00, 0x00, 0x00, 0x50, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    /// `PluginKey::parse`'s examples, and more of what it refuses: only the two canonical forms parse. `--cfg
+    /// mutant_plugin_key_uppercase_ok` fails here.
+    #[test]
+    fn plugin_key_parses_its_canonical_forms_only() {
+        let k = PluginKey::parse("vst3:5341534c4c4142010000005000000000").unwrap();
+        let PluginKey::Vst3 { class_id } = k else {
+            panic!("a VST3 key: {k:?}")
+        };
+        assert_eq!((class_id[0], class_id[15]), (0x53, 0x00));
+        assert_eq!(class_id, KEY_CLASS_ID);
+        assert_eq!(
+            PluginKey::parse("au:61756d75-4d6b5237-4d6b7231"),
+            Ok(PluginKey::Au {
+                codes: [0x6175_6d75, 0x4d6b_5237, 0x4d6b_7231]
+            })
+        );
+        // An all-zero id and zero codes parse: what they mean is the caller's (parse applies no code rule).
+        assert_eq!(
+            PluginKey::parse("vst3:00000000000000000000000000000000"),
+            Ok(PluginKey::Vst3 { class_id: [0; 16] })
+        );
+        assert_eq!(
+            PluginKey::parse("au:00000000-00000000-00000000"),
+            Ok(PluginKey::Au { codes: [0; 3] })
+        );
+        for (why, text) in [
+            ("uppercase", "vst3:5341534C4C4142010000005000000000"),
+            ("4 digits", "vst3:5341"),
+            ("two groups", "au:61756d75-4d6b5237"),
+            ("an empty group", "au:61756d75--4d6b7231"),
+            ("a leading space", " vst3:5341534c4c4142010000005000000000"),
+            ("another prefix", "vst2:00"),
+            ("uppercase au", "au:61756D75-4d6b5237-4d6b7231"),
+            ("34 digits", "vst3:5341534c4c414201000000500000000000"),
+            ("31 digits", "vst3:5341534c4c414201000000500000000"),
+            ("four groups", "au:61756d75-4d6b5237-4d6b7231-4d6b7231"),
+            ("a trailing dash", "au:61756d75-4d6b5237-4d6b7231-"),
+            ("a 7-digit group", "au:61756d7-4d6b5237-4d6b7231"),
+            ("a 9-digit group", "au:61756d750-4d6b5237-4d6b7231"),
+            ("a trailing space", "vst3:5341534c4c4142010000005000000000 "),
+            ("a space in a group", "au:61756d75-4d6b 237-4d6b7231"),
+            ("a newline", "au:61756d75-4d6b5237-4d6b7231\n"),
+            ("a non-hex letter", "vst3:5341534c4c414201000000500000000g"),
+            ("a sign", "au:+1756d75-4d6b5237-4d6b7231"),
+            ("a non-ASCII character", "au:61756d7\u{e9}-4d6b5237-4d6b7231"),
+            ("nothing after vst3:", "vst3:"),
+            ("nothing after au:", "au:"),
+            ("an uppercase prefix", "VST3:5341534c4c4142010000005000000000"),
+            ("no prefix", "5341534c4c4142010000005000000000"),
+            ("nothing", ""),
+        ] {
+            let r = PluginKey::parse(text);
+            assert!(matches!(&r, Err(e) if !e.is_empty()), "{why}: {text:?}: {r:?}");
+        }
+    }
+
+    /// The round trip both ways: a key's text parses to the key, and a parsed text writes back as itself.
+    #[test]
+    fn plugin_keys_round_trip_through_their_text() {
+        let keys = [
+            PluginKey::Vst3 { class_id: KEY_CLASS_ID },
+            PluginKey::Vst3 { class_id: [0; 16] },
+            PluginKey::Vst3 { class_id: [0xff; 16] },
+            PluginKey::Vst3 { class_id: std::array::from_fn(|i| i as u8 * 17) },
+            PluginKey::Au { codes: [0x6175_6d75, 0x4d6b_5237, 0x4d6b_7231] },
+            PluginKey::Au { codes: [0x6175_6678, 0x7861_5243, 0x786c_6e41] },
+            PluginKey::Au { codes: [0; 3] },
+            PluginKey::Au { codes: [u32::MAX, 1, 0x0a0b_0c0d] },
+        ];
+        for k in keys {
+            let text = k.to_text();
+            assert_eq!(PluginKey::parse(&text), Ok(k), "{text}");
+        }
+        assert_eq!(keys[0].to_text(), "vst3:5341534c4c4142010000005000000000");
+        assert_eq!(keys[3].to_text(), "vst3:00112233445566778899aabbccddeeff");
+        assert_eq!(keys[4].to_text(), "au:61756d75-4d6b5237-4d6b7231");
+        assert_eq!(keys[7].to_text(), "au:ffffffff-00000001-0a0b0c0d");
+        for text in [
+            "vst3:5341534c4c4142010000005000000000",
+            "vst3:0123456789abcdef0123456789abcdef",
+            "vst3:00000000000000000000000000000000",
+            "au:61756d75-4d6b5237-4d6b7231",
+            "au:61756678-78615243-786c6e41",
+            "au:00000000-ffffffff-0000000a",
+        ] {
+            let back = PluginKey::parse(text).map(|k| k.to_text());
+            assert_eq!(back.as_deref(), Ok(text));
+        }
+    }
+
+    /// `au_code_bytes`'s examples, and more: each refusal names the code and the byte, never the value.
+    /// `--cfg mutant_au_code_zero_ok` fails here.
+    #[test]
+    fn au_code_bytes_as_specified() {
+        assert_eq!(au_code_bytes([0x6175_6d75, 0x4d6b_5237, 0x4d6b_7231]), Ok(()));
+        assert_eq!(au_code_bytes([0x2020_2020, 0x7e7e_7e7e, 0x6175_6678]), Ok(()));
+        for (codes, bad, words) in [
+            ([0, 0x4d6b_5237, 0x4d6b_7231], 0, &["the type code", "zero"][..]),
+            ([0x6175_6d75, 0, 0x4d6b_7231], 1, &["the subtype code", "zero"][..]),
+            ([0x6175_6d75, 0x4d6b_5237, 0], 2, &["the manufacturer code", "zero"][..]),
+            ([0x6175_6d75, 0x4d6b_2c37, 0x4d6b_7231], 1, &["the subtype code", "byte 3", "','"][..]),
+            ([0x6175_6d75, 0x4d6b_5237, 0x4d6b_7201], 2, &["the manufacturer code", "byte 4", "not printable"][..]),
+            ([0x3a75_6d75, 0x4d6b_5237, 0x4d6b_7231], 0, &["the type code", "byte 1"][..]),
+            ([0x6175_6d75, 0x4d6b_522f, 0x4d6b_7231], 1, &["the subtype code", "byte 4"][..]),
+            ([0x6175_6d75, 0x4d6b_5237, 0x4d7f_7231], 2, &["the manufacturer code", "byte 2", "not printable"][..]),
+            ([0x6175_6d75, 0x4d6b_5237, 0x806b_7231], 2, &["the manufacturer code", "byte 1", "not printable"][..]),
+        ] {
+            let Err(e) = au_code_bytes(codes) else {
+                panic!("{codes:x?} passes")
+            };
+            for w in words {
+                assert!(e.contains(*w), "{codes:x?}: {e}");
+            }
+            let v: u32 = codes[bad];
+            let as_text: String = v.to_be_bytes().iter().map(|&b| b as char).collect();
+            for value in [format!("{v:08x}"), format!("{v:x}"), v.to_string(), as_text] {
+                assert!(!e.contains(&value), "{codes:x?}: the value is echoed: {e}");
+            }
         }
     }
 }

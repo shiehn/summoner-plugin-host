@@ -2,6 +2,39 @@
 
 Summoner is pre-1.0: a minor release may change the public API. Each such change is listed here.
 
+## 0.4.3
+
+### Added
+
+- `summoner_proto::plugin::PluginKey`: a plug-in's own identity, a VST3 class by its class id or an Audio Unit by
+  its three codes, with its one text form (`vst3:` and 32 lowercase hex digits; `au:` and three groups of 8
+  lowercase hex digits joined by `-`): `PluginKey::parse` accepts exactly that form, `PluginKey::to_text` writes it,
+  and the two round-trip.
+- `summoner_proto::plugin::au_code_bytes`: the Audio Unit code rule (each code non-zero, each byte printable ASCII
+  and none of `,` `:` `/`), its error naming the code and the byte, never the value. `summoner_scan::class_facts`
+  uses both.
+
+### Fixed
+
+- `summoner-scan`: a connection reset on the scan child's channel ends the stream as end of file does (clean
+  between frames, half a frame inside one), so the child's exit decides the verdict. Linux reports a reset where
+  macOS reports end of file when the child closes its end with bytes unread; it used to be a fault, and after the
+  scan's receipt a strike against the plug-in. Every other receive error is still a fault.
+
+### Documentation
+
+- `summoner-rt`: the doorbell words' accessors (a chain's block sequence, its acknowledgement, a ring group's hub)
+  say that every ring changes the word's low 32 bits, which runecraft-ipc's Linux futex compares, and why each
+  word keeps it.
+
+### Tests and CI
+
+- `summoner-scan/tests/class_facts_examples.rs`: `class_facts`'s examples, one test per row.
+- `PluginKey` and `au_code_bytes`: their examples and the round trip both ways; the mutants
+  `mutant_plugin_key_uppercase_ok` and `mutant_au_code_zero_ok` each turn them red.
+- The scan reader's reset rule is tested without a child process; its mutant, `mutant_scan_reset_struck`, turns a
+  reset back into a fault.
+
 ## 0.4.2
 
 ### Added

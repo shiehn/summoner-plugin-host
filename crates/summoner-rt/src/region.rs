@@ -195,6 +195,11 @@ impl Region {
 
     #[inline]
     /// The doorbell's `seq` word: the last published block (its parity picks the slot).
+    ///
+    /// A doorbell word: every ring must change its low 32 bits. runecraft-ipc's Linux wait is a futex, which compares
+    /// only the word's low half (its debug builds check that a ring changed it), so a ring that changed only the high
+    /// half would wake no waiter. This word keeps the rule because the host advances it by exactly one per block: an
+    /// increment by one always changes the low half (at its wrap too, `0xffff_ffff` to `0`).
     pub fn seq(&self) -> &AtomicU64 {
         self.map.u64(D_SEQ)
     }
@@ -219,6 +224,11 @@ impl Region {
 
     #[inline]
     /// The ack line's `ack` word: the `seq` of the last completed block.
+    ///
+    /// A doorbell word (the child rings it after a render block): every ring must change its low 32 bits, since
+    /// runecraft-ipc's Linux futex compares only the low half (and its debug builds check it), so a change confined
+    /// to the high half would wake no waiter. This word keeps the rule because it echoes the block sequence the child
+    /// rendered, which steps by one per block, so each ring moves its low half.
     pub fn ack(&self) -> &AtomicU64 {
         self.map.u64(A_ACK)
     }
@@ -500,6 +510,10 @@ impl ChildPage {
 
     #[inline]
     /// Ring group `group`'s hub word (clamped to the last group).
+    ///
+    /// A doorbell word: every ring must change its low 32 bits, since runecraft-ipc's Linux futex compares only the
+    /// low half (and its debug builds check it), so a change confined to the high half would wake no waiter. A hub
+    /// word keeps the rule because it holds the last block number rung, which steps by one per block.
     pub fn hub(&self, group: usize) -> &AtomicU64 {
         self.map.u64(P_HUB[group.min(RING_GROUPS - 1)])
     }

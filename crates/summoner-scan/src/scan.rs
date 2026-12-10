@@ -1738,6 +1738,30 @@ impl BlobGate {
     }
 }
 
+/// The reader's end at end of file: clean between frames; inside one, half a frame (no fault: the end decides).
+fn end_at_eof(at_boundary: bool) -> Result<(), ReaderFault> {
+    if at_boundary {
+        Ok(())
+    } else {
+        Err(ReaderFault {
+            half_frame: true,
+            ..ReaderFault::other("EOF mid-frame".into())
+        })
+    }
+}
+
+/// The reader's end at a receive error. A connection reset is the end of the stream, exactly as end of file is
+/// ([`end_at_eof`]): Linux reports one where macOS reports end of file when the child closes its end with bytes
+/// unread, so the child's exit decides the verdict after a reset as it does after end of file. Every other receive
+/// error is a fault (after the scan's receipt, a strike). `--cfg mutant_scan_reset_struck` (never in a normal build)
+/// makes a reset a fault again; `a_reset_connection_ends_the_stream_as_end_of_file_does` fails.
+fn end_at_recv_error(e: &std::io::Error, at_boundary: bool) -> Result<(), ReaderFault> {
+    if e.kind() == std::io::ErrorKind::ConnectionReset && !cfg!(mutant_scan_reset_struck) {
+        return end_at_eof(at_boundary);
+    }
+    Err(ReaderFault::other(format!("recv: {e}")))
+}
+
 /// The reader thread: frames from the child through the host application's `Decoder`, each admitted by the blob budget from its
 /// header before its body is allocated; the end (clean EOF, or why not) last. Returns the blob bytes it admitted.
 fn read_frames(
@@ -1758,20 +1782,12 @@ fn read_frames(
     let mut fds: Vec<runecraft_ipc::channel::Transferable> = Vec::new();
     let end = loop {
         let n = match sock.recv(&mut buf, &mut fds, None) {
-            Ok(runecraft_ipc::channel::RecvStatus::Eof) => {
-                break if dec.at_boundary() {
-                    Ok(())
-                } else {
-                    Err(ReaderFault {
-                        half_frame: true,
-                        ..ReaderFault::other("EOF mid-frame".into())
-                    })
-                };
-            }
+            Ok(runecraft_ipc::channel::RecvStatus::Eof) => break end_at_eof(dec.at_boundary()),
             Ok(runecraft_ipc::channel::RecvStatus::Data(n)) => n,
             // No deadline: a timeout is never seen (the read blocks until data or the end).
             Ok(runecraft_ipc::channel::RecvStatus::TimedOut) => continue,
-            Err(e) => break Err(ReaderFault::other(format!("recv: {e}"))),
+            // A connection reset ends the stream as end of file does; any other receive error is a fault.
+            Err(e) => break end_at_recv_error(&e, dec.at_boundary()),
         };
         if !fds.is_empty() {
             fds.clear(); // closes them: a scan child never sends descriptors
@@ -2179,6 +2195,38 @@ mod tests {
         assert!(c.open);
         assert_eq!(c.text(), "still here\n");
         drop(w);
+    }
+
+    /// The reset rule, without a child process: a connection reset between frames ends the stream cleanly, one inside a
+    /// frame leaves half a frame (no fault: the end decides), both exactly as end of file does; any other receive
+    /// error stays a fault. `--cfg mutant_scan_reset_struck` fails here (the first case).
+    #[test]
+    fn a_reset_connection_ends_the_stream_as_end_of_file_does() {
+        use std::io::{Error, ErrorKind};
+        let reset = || Error::from(ErrorKind::ConnectionReset);
+        assert!(
+            matches!(end_at_recv_error(&reset(), true), Ok(())),
+            "a reset between frames ends the stream cleanly"
+        );
+        assert!(matches!(end_at_eof(true), Ok(())));
+        for end in [end_at_recv_error(&reset(), false), end_at_eof(false)] {
+            match end {
+                Err(f) => assert!(f.half_frame && f.why == "EOF mid-frame", "{}", f.why),
+                Ok(()) => panic!("an end inside a frame leaves half a frame"),
+            }
+        }
+        for ek in [ErrorKind::BrokenPipe, ErrorKind::ConnectionAborted, ErrorKind::Other] {
+            for at_boundary in [true, false] {
+                match end_at_recv_error(&Error::from(ek), at_boundary) {
+                    Err(f) => assert!(
+                        !f.half_frame && f.why.starts_with("recv: "),
+                        "{ek:?}: {}",
+                        f.why
+                    ),
+                    Ok(()) => panic!("{ek:?} is a fault, not an end"),
+                }
+            }
+        }
     }
 
     /// The tests over a bound channel whose child end is a plain socket: unix only. On Windows a channel binds only to a
