@@ -8,6 +8,7 @@
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 #![forbid(unsafe_code)]
 
+pub mod class_facts;
 #[cfg(not(loom))]
 mod group;
 #[cfg(not(loom))]
