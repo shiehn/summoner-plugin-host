@@ -66,6 +66,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "familiar-panel-auth"
+version = "0.1.0"
+
+[[package]]
+name = "familiar-wasm-abi"
+version = "0.1.0"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -529,6 +537,8 @@ dependencies = [
 name = "summoner-web"
 version = "0.4.3"
 dependencies = [
+ "familiar-panel-auth",
+ "familiar-wasm-abi",
  "serde",
  "serde_json",
  "summoner-proto",

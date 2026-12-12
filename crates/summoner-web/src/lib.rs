@@ -280,4 +280,75 @@ mod tests {
             LoadResolution::ViaCompanionBridge { .. }
         ));
     }
+
+    #[test]
+    fn enforces_panel_manifest_and_familiar_abi_v1_dispatch() {
+        use familiar_panel_auth::{AuthorityError, PanelCapabilities};
+        use familiar_wasm_abi::{
+            AbiError, FAMILIAR_ABI_V1, FamiliarProcessor, GainProcessor, validate_and_process,
+        };
+
+        // 1. Panel authority enforcement remains separate from DSP ABI
+        let caps = PanelCapabilities {
+            methods: &["track.list", "param.set"],
+            events: &["event.transport"],
+        };
+        assert!(caps.check_method("param.set").is_ok());
+        assert_eq!(
+            caps.check_method("project.export"),
+            Err(AuthorityError::MethodDenied("project.export"))
+        );
+        assert_eq!(
+            caps.check_event("event.fs"),
+            Err(AuthorityError::EventDenied("event.fs"))
+        );
+
+        // 2. FamiliarWasm processor dispatch with ABI version guard
+        let mut host = WebPluginHost::default();
+        host.register(
+            "familiar:gain",
+            WebPluginSource::FamiliarWasm {
+                module_uri: "/wasm/gain.wasm".into(),
+            },
+        );
+        assert!(matches!(
+            host.resolve_load("familiar:gain").unwrap(),
+            LoadResolution::InWorkletWasm { .. }
+        ));
+
+        let mut proc = GainProcessor::default();
+        proc.prepare(48_000, 128);
+        proc.set_param(0, 0.5);
+        let in_l = [1.0f32; 4];
+        let in_r = [-0.5f32; 4];
+        let mut out_l = [0.0f32; 4];
+        let mut out_r = [0.0f32; 4];
+
+        // Mismatched host ABI refused before touching outputs
+        assert_eq!(
+            validate_and_process(
+                &mut proc,
+                0x4641_4D99,
+                &[&in_l, &in_r],
+                &mut [&mut out_l, &mut out_r],
+                4
+            ),
+            Err(AbiError::UnsupportedAbiVersion {
+                found: FAMILIAR_ABI_V1,
+                expected: 0x4641_4D99
+            })
+        );
+        assert_eq!(out_l, [0.0; 4]);
+
+        validate_and_process(
+            &mut proc,
+            FAMILIAR_ABI_V1,
+            &[&in_l, &in_r],
+            &mut [&mut out_l, &mut out_r],
+            4,
+        )
+        .unwrap();
+        assert_eq!(out_l, [0.5; 4]);
+        assert_eq!(out_r, [-0.25; 4]);
+    }
 }

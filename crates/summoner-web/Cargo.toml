@@ -12,3 +12,7 @@ description = "Web plugin host model for Signals & Sorcery: WAM 2.0, Familiar WA
 summoner-proto.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+familiar-wasm-abi = { path = "../../../familiar-plugin-sdk/crates/familiar-wasm-abi" }
+familiar-panel-auth = { path = "../../../familiar-plugin-sdk/crates/familiar-panel-auth" }
